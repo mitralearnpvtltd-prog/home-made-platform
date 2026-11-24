@@ -8,7 +8,7 @@ import {
   reviewAdminCookApplication,
   reviewAdminDeliveryPartnerApplication,
   type AdminCookApplicationListItem,
-  type AdminDeliveryPartnerListItem,
+  type AdminDeliveryPartnerApplicationListItem,
 } from "../lib/api";
 import { navigate, PATHS } from "../navigation";
 import "../styles/apply.css";
@@ -94,33 +94,57 @@ function displayDailyAvailability(
     .join(" · ") || "—";
 }
 
-export function AdminApplicationsPanel({ initialTab }: { initialTab: Tab }) {
-  const [tab, setTab] = useState<Tab>(initialTab);
+export function AdminApplicationsPanel({
+  initialTab,
+  cookOnly = false,
+  deliveryOnly = false,
+}: {
+  initialTab: Tab;
+  /** When true, hide delivery-partner tab (embedded in Home Chefs). */
+  cookOnly?: boolean;
+  /** When true, hide cook tab (embedded in Riders). */
+  deliveryOnly?: boolean;
+}) {
+  const [tab, setTab] = useState<Tab>(
+    cookOnly ? "cook" : deliveryOnly ? "delivery" : initialTab,
+  );
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [cookRows, setCookRows] = useState<AdminCookApplicationListItem[]>([]);
-  const [deliveryRows, setDeliveryRows] = useState<AdminDeliveryPartnerListItem[]>([]);
+  const [deliveryRows, setDeliveryRows] = useState<
+    AdminDeliveryPartnerApplicationListItem[]
+  >([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [detail, setDetail] = useState<Record<string, unknown> | null>(null);
   const [reviewNotes, setReviewNotes] = useState("");
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
-    setTab(initialTab);
+    setTab(cookOnly ? "cook" : deliveryOnly ? "delivery" : initialTab);
     setSelectedId(null);
     setDetail(null);
-  }, [initialTab]);
+  }, [initialTab, cookOnly, deliveryOnly]);
 
   async function loadLists() {
     setLoading(true);
     setError(null);
     try {
-      const [cooks, partners] = await Promise.all([
-        listAdminCookApplications(),
-        listAdminDeliveryPartnerApplications(),
-      ]);
-      setCookRows(cooks);
-      setDeliveryRows(partners);
+      if (cookOnly) {
+        const cooks = await listAdminCookApplications();
+        setCookRows(cooks);
+        setDeliveryRows([]);
+      } else if (deliveryOnly) {
+        const partners = await listAdminDeliveryPartnerApplications();
+        setCookRows([]);
+        setDeliveryRows(partners);
+      } else {
+        const [cooks, partners] = await Promise.all([
+          listAdminCookApplications(),
+          listAdminDeliveryPartnerApplications(),
+        ]);
+        setCookRows(cooks);
+        setDeliveryRows(partners);
+      }
     } catch (err) {
       setError(
         err instanceof ApiError
@@ -134,7 +158,9 @@ export function AdminApplicationsPanel({ initialTab }: { initialTab: Tab }) {
 
   useEffect(() => {
     void loadLists();
-  }, []);
+    // Reload when embed mode changes (Home Chefs / Riders embeds).
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- intentional mount/mode refresh
+  }, [cookOnly, deliveryOnly]);
 
   async function openDetail(id: string) {
     setSelectedId(id);
@@ -178,6 +204,7 @@ export function AdminApplicationsPanel({ initialTab }: { initialTab: Tab }) {
   }
 
   function switchTab(next: Tab) {
+    if (cookOnly || deliveryOnly) return;
     setTab(next);
     setSelectedId(null);
     setDetail(null);
@@ -191,25 +218,28 @@ export function AdminApplicationsPanel({ initialTab }: { initialTab: Tab }) {
       <div className="aa-admin__shell" style={{ width: "100%", margin: 0 }}>
         <p style={{ color: "#6d7a72", marginTop: 0 }}>
           Review partner applications with approve/reject controls. Profile photos use private
-          signed URLs.
+          signed URLs. Approving an application does not automatically create a registered
+          kitchen or delivery partner.
         </p>
 
-        <div className="aa-admin__tabs" role="tablist">
-          <button
-            type="button"
-            className={tab === "cook" ? "is-active" : ""}
-            onClick={() => switchTab("cook")}
-          >
-            Home cooks
-          </button>
-          <button
-            type="button"
-            className={tab === "delivery" ? "is-active" : ""}
-            onClick={() => switchTab("delivery")}
-          >
-            Delivery partners
-          </button>
-        </div>
+        {cookOnly || deliveryOnly ? null : (
+          <div className="aa-admin__tabs" role="tablist">
+            <button
+              type="button"
+              className={tab === "cook" ? "is-active" : ""}
+              onClick={() => switchTab("cook")}
+            >
+              Home cooks
+            </button>
+            <button
+              type="button"
+              className={tab === "delivery" ? "is-active" : ""}
+              onClick={() => switchTab("delivery")}
+            >
+              Delivery partners
+            </button>
+          </div>
+        )}
 
         {error ? <p className="aa-apply__form-error">{error}</p> : null}
         {loading ? <p>Loading applications…</p> : null}

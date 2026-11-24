@@ -10,6 +10,8 @@ import {
   PATHS,
   rewriteLegacyKitchenPath,
 } from "./navigation";
+import { DeliveryOrdersPage } from "./DeliveryOrdersPage";
+import { DeliveryTrackingPage } from "./DeliveryTrackingPage";
 import { BecomeCookPage, BecomeDeliveryPartnerPage } from "./PartnerApplyPages";
 import { PlaceholderPage } from "./PlaceholderPage";
 
@@ -39,6 +41,12 @@ export function App() {
   }
   if (path === PATHS.becomeDeliveryPartner) {
     return <BecomeDeliveryPartnerPage />;
+  }
+  if (path === PATHS.deliveryOrders) {
+    return <DeliveryOrdersPage />;
+  }
+  if (path === PATHS.deliveryTracking) {
+    return <DeliveryTrackingPage />;
   }
   if (path === PATHS.admin || path.startsWith(`${PATHS.admin}/`)) {
     return <AdminApp path={path} />;

@@ -39,7 +39,17 @@ import { foodDetailGallery } from "./foodDetailGallery";
 import {
   missingJourneyCoordLabels,
   resolveOrderJourneyPoints,
+  type GeoPoint,
 } from "./lib/trackingGeo";
+import {
+  ORDER_DELIVERY_GPS_POLL_MS,
+  coordinatesMoved,
+  courierGpsFromDeliveryLocation,
+  isAbortLikeError,
+  partnerGpsStatusMessage,
+  resolvePartnerGpsUiState,
+  shouldPollOrderDeliveryGps,
+} from "./lib/orderDeliveryGps";
 import {
   ApiError,
   addCartItem,
@@ -52,7 +62,9 @@ import {
   getUnreadNotificationCount,
   deleteOrder,
   dismissNotification,
+  getDeliveryTrackingActive,
   getOrder,
+  getOrderDeliveryLocation,
   listNotifications,
   listKitchens,
   listOrders,
@@ -1588,6 +1600,8 @@ function SuggestClockIcon() {
   );
 }
 
+const COOK_PHOTO_FALLBACK = cookLakshmiMenu;
+
 function mapKitchenToCook(item: KitchenListItem): Cook {
   const offer: CookOffer = item.offerType === "snacks" ? "snacks" : "meals-snacks";
   return {
@@ -1596,9 +1610,9 @@ function mapKitchenToCook(item: KitchenListItem): Cook {
     blurb: item.blurb?.trim() || "",
     offerLabel: item.offerLabel?.trim() || "",
     offer,
-    fromPrice: item.fromPrice ?? 0,
+    fromPrice: item.fromPrice ?? null,
     pickupLabel: "Available from 6:00 PM to 9:00 PM",
-    photo: item.photoUrl?.trim() || "",
+    photo: item.photoUrl?.trim() || COOK_PHOTO_FALLBACK,
     hasMenu: item.hasMenu || kitchenAllowsMenu(item.id),
   };
 }
@@ -1611,9 +1625,9 @@ function catalogueListingCooks(): Cook[] {
     blurb: kitchen.blurb,
     offerLabel: kitchen.offerLabel,
     offer: "meals-snacks" as CookOffer,
-    fromPrice: kitchen.fromPrice ?? 0,
+    fromPrice: kitchen.fromPrice ?? null,
     pickupLabel: "Available from 6:00 PM to 9:00 PM",
-    photo: kitchen.photoUrl,
+    photo: kitchen.photoUrl?.trim() || COOK_PHOTO_FALLBACK,
     hasMenu: kitchen.hasMenu || kitchenAllowsMenu(kitchen.id),
   }));
 }
@@ -1683,8 +1697,16 @@ function CookListing({
       if (filter === "meals-snacks") return cook.offer === "meals-snacks";
       return true;
     });
-    if (sort === "price-asc") list = [...list].sort((left, right) => left.fromPrice - right.fromPrice);
-    if (sort === "price-desc") list = [...list].sort((left, right) => right.fromPrice - left.fromPrice);
+    if (sort === "price-asc") {
+      list = [...list].sort(
+        (left, right) => (left.fromPrice ?? Number.POSITIVE_INFINITY) - (right.fromPrice ?? Number.POSITIVE_INFINITY),
+      );
+    }
+    if (sort === "price-desc") {
+      list = [...list].sort(
+        (left, right) => (right.fromPrice ?? Number.NEGATIVE_INFINITY) - (left.fromPrice ?? Number.NEGATIVE_INFINITY),
+      );
+    }
     return list;
   }, [filter, kitchens, query, sort]);
 
@@ -1845,6 +1867,11 @@ function CookListing({
 }
 
 function CookCard({ cook }: { cook: Cook }) {
+  const [photoSrc, setPhotoSrc] = useState(cook.photo || COOK_PHOTO_FALLBACK);
+  useEffect(() => {
+    setPhotoSrc(cook.photo || COOK_PHOTO_FALLBACK);
+  }, [cook.photo]);
+
   return (
     <article
       className={cook.hasMenu ? "ck-cook-card ck-cook-card--link" : "ck-cook-card"}
@@ -1862,7 +1889,13 @@ function CookCard({ cook }: { cook: Cook }) {
       role={cook.hasMenu ? "link" : undefined}
       tabIndex={cook.hasMenu ? 0 : undefined}
     >
-      <img src={cook.photo} alt="" />
+      <img
+        src={photoSrc}
+        alt=""
+        onError={() => {
+          if (photoSrc !== COOK_PHOTO_FALLBACK) setPhotoSrc(COOK_PHOTO_FALLBACK);
+        }}
+      />
       <div className="ck-cook-copy">
         <h2>{cook.name}</h2>
         <p>{cook.blurb}</p>
@@ -1873,7 +1906,9 @@ function CookCard({ cook }: { cook: Cook }) {
         <div className="ck-cook-meta">
           <span className="ck-cook-price">
             <small>From</small>
-            <strong>{formatRupees(cook.fromPrice)}</strong>
+            <strong>
+              {cook.fromPrice === null ? "—" : formatRupees(cook.fromPrice)}
+            </strong>
           </span>
           <span className="ck-cook-avail">
             <ClockIcon />
@@ -4249,6 +4284,111 @@ function TrackOrderPage({ order, bag, stop }: {
     pickupStopName: pickupStop,
   });
 
+  const [courierGps, setCourierGps] = useState<GeoPoint | null>(null);
+  const [sawActiveGps, setSawActiveGps] = useState(false);
+  const [gpsMoved, setGpsMoved] = useState(false);
+  const lastCourierRef = useRef<GeoPoint | null>(null);
+
+  const pollEligible = Boolean(orderId) && shouldPollOrderDeliveryGps(status);
+
+  useEffect(() => {
+    if (!pollEligible || !orderId || !getAccessToken()) {
+      setCourierGps(null);
+      lastCourierRef.current = null;
+      setGpsMoved(false);
+      return;
+    }
+
+    let cancelled = false;
+    let timer: number | null = null;
+    let inFlight: AbortController | null = null;
+
+    const clearTimer = () => {
+      if (timer !== null) {
+        window.clearTimeout(timer);
+        timer = null;
+      }
+    };
+
+    const scheduleNext = () => {
+      clearTimer();
+      if (cancelled) return;
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+        return;
+      }
+      timer = window.setTimeout(() => {
+        void tick();
+      }, ORDER_DELIVERY_GPS_POLL_MS);
+    };
+
+    const tick = async () => {
+      if (cancelled) return;
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+        return;
+      }
+
+      inFlight?.abort();
+      const ac = new AbortController();
+      inFlight = ac;
+
+      try {
+        const response = await getOrderDeliveryLocation(orderId, ac.signal);
+        if (cancelled || ac.signal.aborted) return;
+
+        const next = courierGpsFromDeliveryLocation(response);
+        if (response.active && next) {
+          setSawActiveGps(true);
+          setGpsMoved(coordinatesMoved(lastCourierRef.current, next));
+          lastCourierRef.current = next;
+          setCourierGps(next);
+        } else {
+          // active:false — clear immediately; never keep stale coords as live.
+          lastCourierRef.current = null;
+          setGpsMoved(false);
+          setCourierGps(null);
+        }
+      } catch (err) {
+        if (cancelled || ac.signal.aborted || isAbortLikeError(err)) {
+          return;
+        }
+        // Soft-fail network/API errors: keep page usable; do not surface abort banners.
+      } finally {
+        if (inFlight === ac) inFlight = null;
+        if (!cancelled) scheduleNext();
+      }
+    };
+
+    const onVisibility = () => {
+      if (cancelled) return;
+      if (document.visibilityState === "hidden") {
+        clearTimer();
+        inFlight?.abort();
+        inFlight = null;
+        return;
+      }
+      void tick();
+    };
+
+    document.addEventListener("visibilitychange", onVisibility);
+    void tick();
+
+    return () => {
+      cancelled = true;
+      clearTimer();
+      inFlight?.abort();
+      inFlight = null;
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [orderId, pollEligible, status]);
+
+  const gpsUiState = resolvePartnerGpsUiState({
+    orderStatus: status,
+    pollEligible,
+    courierGps,
+    sawActiveOnce: sawActiveGps,
+  });
+  const partnerNote = partnerGpsStatusMessage(gpsUiState, gpsMoved);
+
   return (
     <main className="ck-main ck-track-order-main">
       <header className="ck-track-heading">
@@ -4308,7 +4448,7 @@ function TrackOrderPage({ order, bag, stop }: {
               <small>Delivery partner</small>
               <strong>Arun Kumar</strong>
               <small className="ck-track-rating">★ 4.8&nbsp; | &nbsp;1,250+ deliveries</small>
-              <small className="ck-track-partner-note">Live GPS tracking is not available yet.</small>
+              <small className="ck-track-partner-note">{partnerNote}</small>
             </span>
             <a href="tel:+919876543210" aria-label="Call delivery partner"><PhoneIcon /></a>
           </section>
@@ -4321,6 +4461,7 @@ function TrackOrderPage({ order, bag, stop }: {
           pickupLabel={pickupStop}
           missingCoordLabels={missingCoords}
           journeyMissing={journeyMissing}
+          courierGps={courierGps}
         />
       </div>
 
@@ -5720,6 +5861,26 @@ function AccountSidebar({
   className?: string;
 }) {
   const { routes } = useKitchenFlow();
+  const [showDeliveryOrders, setShowDeliveryOrders] = useState(false);
+
+  useEffect(() => {
+    if (!getAccessToken()) {
+      setShowDeliveryOrders(false);
+      return;
+    }
+    const controller = new AbortController();
+    getDeliveryTrackingActive(controller.signal)
+      .then((data) => {
+        if (!controller.signal.aborted) {
+          setShowDeliveryOrders(data.partnerStatus === "active");
+        }
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setShowDeliveryOrders(false);
+      });
+    return () => controller.abort();
+  }, []);
+
   const items: { id: AccountSection; label: string; description: string; path: string; icon: ReactNode; mobileOnly?: boolean }[] = [
     { id: "profile", label: "My Profile", description: "Name, mobile number, email", path: PATHS.profile, icon: <ProfileIcon /> },
     { id: "orders", label: "My Orders", description: "View and track your orders", path: PATHS.myOrders, icon: <OrdersNavIcon /> },
@@ -5763,6 +5924,21 @@ function AccountSidebar({
           <span className="ck-account-chevron" aria-hidden="true">›</span>
         </button>
       ))}
+      {showDeliveryOrders ? (
+        <button
+          type="button"
+          className="ck-account-menu-orders"
+          onClick={() => navigate(PATHS.deliveryOrders)}
+        >
+          <OrdersNavIcon />
+          <span className="ck-account-label-desktop">Delivery orders</span>
+          <span className="ck-account-label-mobile">
+            <strong>Delivery orders</strong>
+            <small>Orders assigned to you for delivery</small>
+          </span>
+          <span className="ck-account-chevron" aria-hidden="true">›</span>
+        </button>
+      ) : null}
       <button
         className={active === "logout" ? "ck-profile-logout is-current" : "ck-profile-logout"}
         type="button"

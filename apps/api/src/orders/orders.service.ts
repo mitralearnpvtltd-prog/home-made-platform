@@ -13,6 +13,7 @@ import {
 } from '../supabase/supabase.constants';
 import type { CreateOrderDto } from './dto/create-order.dto';
 import type {
+  OrderDeliveryLocationDto,
   OrderDto,
   OrderItemDto,
   OrderItemRow,
@@ -21,6 +22,11 @@ import type {
   OrderStatus,
   PaymentStatus,
 } from './orders.types';
+
+/** Customer map must not show GPS older than this (server clock). */
+export const ORDER_DELIVERY_LOCATION_MAX_AGE_MS = 90_000;
+
+const INACTIVE_DELIVERY_LOCATION: OrderDeliveryLocationDto = { active: false };
 
 @Injectable()
 export class OrdersService {
@@ -134,6 +140,152 @@ export class OrdersService {
   async getOrder(userId: string, orderId: string): Promise<OrderDto> {
     const client = this.requireAdmin();
     return this.loadOrderForUser(client, userId, orderId);
+  }
+
+  /**
+   * Returns live partner GPS for an order the customer owns, only while a
+   * tracking session is active and the latest fix is fresh (≤ 90s).
+   */
+  async getDeliveryLocation(
+    userId: string,
+    orderId: string,
+    nowMs: number = Date.now(),
+  ): Promise<OrderDeliveryLocationDto> {
+    const client = this.requireAdmin();
+
+    const { data: orderData, error: orderError } = await client
+      .from('orders')
+      .select('id, user_id, status')
+      .eq('id', orderId)
+      .maybeSingle();
+
+    if (orderError) {
+      this.throwReadError(orderError.message, 'Unable to load order');
+    }
+    if (!orderData) {
+      throw new NotFoundException('Order not found');
+    }
+
+    const order = orderData as {
+      id: string;
+      user_id: string;
+      status: string;
+    };
+    if (order.user_id !== userId) {
+      throw new ForbiddenException('You do not have access to this order');
+    }
+
+    if (order.status === 'completed' || order.status === 'cancelled') {
+      return INACTIVE_DELIVERY_LOCATION;
+    }
+
+    const { data: assignmentData, error: assignmentError } = await client
+      .from('order_delivery_assignments')
+      .select('id, status')
+      .eq('order_id', orderId)
+      .eq('status', 'active')
+      .order('assigned_at', { ascending: false })
+      .limit(1)
+      .maybeSingle();
+
+    if (assignmentError) {
+      throw new ServiceUnavailableException(
+        'Unable to load delivery assignment.',
+      );
+    }
+    if (!assignmentData) {
+      return INACTIVE_DELIVERY_LOCATION;
+    }
+
+    const assignment = assignmentData as { id: string; status: string };
+
+    const { data: sessionData, error: sessionError } = await client
+      .from('delivery_tracking_sessions')
+      .select('id, status, assignment_id')
+      .eq('order_id', orderId)
+      .eq('assignment_id', assignment.id)
+      .eq('status', 'active')
+      .order('created_at', { ascending: false })
+      .limit(1)
+      .maybeSingle();
+
+    if (sessionError) {
+      throw new ServiceUnavailableException(
+        'Unable to load tracking session.',
+      );
+    }
+    if (!sessionData) {
+      return INACTIVE_DELIVERY_LOCATION;
+    }
+
+    const session = sessionData as {
+      id: string;
+      status: string;
+      assignment_id: string;
+    };
+
+    const { data: locationData, error: locationError } = await client
+      .from('delivery_location_latest')
+      .select(
+        'tracking_session_id, latitude, longitude, recorded_at, heading_degrees',
+      )
+      .eq('tracking_session_id', session.id)
+      .maybeSingle();
+
+    if (locationError) {
+      throw new ServiceUnavailableException(
+        'Unable to load delivery location.',
+      );
+    }
+    if (!locationData) {
+      return INACTIVE_DELIVERY_LOCATION;
+    }
+
+    const location = locationData as {
+      tracking_session_id: string;
+      latitude: number | string;
+      longitude: number | string;
+      recorded_at: string;
+      heading_degrees: number | string | null;
+    };
+
+    const recordedMs = Date.parse(location.recorded_at);
+    if (
+      Number.isNaN(recordedMs) ||
+      recordedMs < nowMs - ORDER_DELIVERY_LOCATION_MAX_AGE_MS
+    ) {
+      return INACTIVE_DELIVERY_LOCATION;
+    }
+
+    const latitude = this.toNumber(location.latitude);
+    const longitude = this.toNumber(location.longitude);
+    if (
+      !Number.isFinite(latitude) ||
+      !Number.isFinite(longitude) ||
+      latitude < -90 ||
+      latitude > 90 ||
+      longitude < -180 ||
+      longitude > 180
+    ) {
+      return INACTIVE_DELIVERY_LOCATION;
+    }
+
+    const headingRaw = location.heading_degrees;
+    let headingDegrees: number | null = null;
+    if (headingRaw !== null && headingRaw !== undefined) {
+      const heading = this.toNumber(headingRaw);
+      if (Number.isFinite(heading) && heading >= 0 && heading < 360) {
+        headingDegrees = heading;
+      }
+    }
+
+    return {
+      active: true,
+      latitude,
+      longitude,
+      recordedAt: location.recorded_at,
+      headingDegrees,
+    };
   }
 
   async deleteOrder(

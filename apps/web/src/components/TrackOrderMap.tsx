@@ -16,7 +16,7 @@ type TrackOrderMapProps = {
   pickupLabel: string;
   missingCoordLabels?: string[];
   journeyMissing?: boolean;
-  /** Reserved for future genuine GPS updates. Never invent motion without this. */
+  /** Live partner GPS from Nest. When null, no courier marker is shown. */
   courierGps?: GeoPoint | null;
 };
 
@@ -50,11 +50,6 @@ function courierIcon(): L.DivIcon {
 
 function pointKey(point: GeoPoint | null): string {
   return point ? `${point.lat},${point.lng},${point.label}` : "";
-}
-
-function midpointOnRoute(geometry: L.LatLngExpression[]): L.LatLngExpression | null {
-  if (!geometry.length) return null;
-  return geometry[Math.floor(geometry.length / 2)] ?? null;
 }
 
 async function fetchOsrmRoute(points: GeoPoint[]): Promise<L.LatLngExpression[] | null> {
@@ -205,25 +200,22 @@ export function TrackOrderMap({
     let cancelled = false;
     const routePoints = deliveryRoutePoints(points);
 
-    function placeCourier(at: L.LatLngExpression) {
+    function placeLiveCourier(at: L.LatLngExpression) {
       if (!layers) return;
-      const live = Boolean(courierGps);
       L.marker(at, { icon: courierIcon(), zIndexOffset: 800 })
-        .bindTooltip(
-          live
-            ? "Delivery courier · live GPS"
-            : "Delivery courier · Live GPS not available yet",
-          { direction: "top", opacity: 0.95 },
-        )
+        .bindTooltip("Delivery courier · live GPS", {
+          direction: "top",
+          opacity: 0.95,
+        })
         .addTo(layers);
     }
 
+    // Only real GPS — never invent a midpoint / From stand-in as "live".
     if (courierGps) {
-      placeCourier([courierGps.lat, courierGps.lng]);
+      placeLiveCourier([courierGps.lat, courierGps.lng]);
     }
 
     if (routePoints.length < 2) {
-      if (!courierGps && start) placeCourier([start.lat, start.lng]);
       setRouteState(canRoute ? "unavailable" : "idle");
       return () => {
         cancelled = true;
@@ -234,7 +226,6 @@ export function TrackOrderMap({
     void fetchOsrmRoute(routePoints).then((geometry) => {
       if (cancelled || !mapRef.current || !layerRef.current) return;
       if (!geometry?.length) {
-        if (!courierGps && start) placeCourier([start.lat, start.lng]);
         setRouteState("unavailable");
         return;
       }
@@ -255,7 +246,10 @@ export function TrackOrderMap({
         lineCap: "round",
       }).addTo(mapRef.current);
 
-      const routeBounds = L.latLngBounds(geometry);
+      const fitTargets = courierGps
+        ? [...geometry, [courierGps.lat, courierGps.lng] as L.LatLngExpression]
+        : geometry;
+      const routeBounds = L.latLngBounds(fitTargets);
       const applyFit = () => {
         if (!mapRef.current) return;
         mapRef.current.invalidateSize();
@@ -264,11 +258,6 @@ export function TrackOrderMap({
       applyFit();
       window.setTimeout(applyFit, 120);
       window.setTimeout(applyFit, 400);
-
-      if (!courierGps) {
-        const mid = midpointOnRoute(geometry);
-        if (mid) placeCourier(mid);
-      }
 
       setRouteState("ready");
     });

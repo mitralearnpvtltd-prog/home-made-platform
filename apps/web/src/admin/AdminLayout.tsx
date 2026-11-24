@@ -1,7 +1,64 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { clearAuthSession, type AuthProfile } from "../lib/authSession";
 import { navigate, PATHS } from "../navigation";
-import { ADMIN_NAV, adminPageTitle } from "./adminNav";
+import {
+  ADMIN_NAV,
+  adminNavLeafKey,
+  adminPageTitle,
+  isAdminNavGroupActive,
+  isAdminNavPathActive,
+  isFoodMenuPath,
+  type AdminNavGroup,
+} from "./adminNav";
+
+/** Header → Food / Menu page search bridge. */
+export const ADMIN_FOOD_SEARCH_EVENT = "aahaa-admin-food-search";
+
+export function publishAdminFoodSearch(q: string) {
+  window.dispatchEvent(
+    new CustomEvent(ADMIN_FOOD_SEARCH_EVENT, { detail: { q } }),
+  );
+}
+
+function ChevronIcon({ open }: { open: boolean }) {
+  return (
+    <svg
+      className={`ad-nav__chevron${open ? " is-open" : ""}`}
+      width="14"
+      height="14"
+      viewBox="0 0 14 14"
+      fill="none"
+      aria-hidden="true"
+    >
+      <path
+        d="M3.5 5.25 7 8.75l3.5-3.5"
+        stroke="currentColor"
+        strokeWidth="1.6"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+function BellIcon() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 18 18" fill="none" aria-hidden="true">
+      <path
+        d="M9 2.25a4.5 4.5 0 0 0-4.5 4.5v1.2c0 .5-.16.99-.46 1.4L2.9 11.1a.9.9 0 0 0 .72 1.44h10.76a.9.9 0 0 0 .72-1.44l-1.14-1.75a2.4 2.4 0 0 1-.46-1.4V6.75A4.5 4.5 0 0 0 9 2.25Z"
+        stroke="currentColor"
+        strokeWidth="1.4"
+        strokeLinejoin="round"
+      />
+      <path
+        d="M7.2 14.1a1.8 1.8 0 0 0 3.6 0"
+        stroke="currentColor"
+        strokeWidth="1.4"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
 
 export function AdminLayout({
   path,
@@ -14,19 +71,73 @@ export function AdminLayout({
 }) {
   const [navOpen, setNavOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
+  const [headerSearch, setHeaderSearch] = useState("");
   const menuRef = useRef<HTMLDivElement | null>(null);
+  const headerSearchTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const foodMenuSearch = isFoodMenuPath(path);
   const { title, subtitle } = adminPageTitle(path);
-  const initials = (profile.fullName ?? profile.email ?? "A")
-    .split(/\s+/)
-    .filter(Boolean)
-    .slice(0, 2)
-    .map((part) => part[0]?.toUpperCase() ?? "")
-    .join("") || "A";
+  const initials =
+    (profile.fullName ?? profile.email ?? "A")
+      .split(/\s+/)
+      .filter(Boolean)
+      .slice(0, 2)
+      .map((part) => part[0]?.toUpperCase() ?? "")
+      .join("") || "A";
+
+  const activeGroupIds = useMemo(() => {
+    const ids: string[] = [];
+    for (const entry of ADMIN_NAV) {
+      if (entry.kind === "group" && isAdminNavGroupActive(path, entry)) {
+        ids.push(entry.id);
+      }
+    }
+    return ids;
+  }, [path]);
 
   useEffect(() => {
     setNavOpen(false);
     setMenuOpen(false);
+    setHeaderSearch("");
+    if (headerSearchTimer.current) {
+      clearTimeout(headerSearchTimer.current);
+      headerSearchTimer.current = null;
+    }
   }, [path]);
+
+  useEffect(() => {
+    return () => {
+      if (headerSearchTimer.current) clearTimeout(headerSearchTimer.current);
+    };
+  }, []);
+
+  function runFoodSearch(q: string) {
+    publishAdminFoodSearch(q.trim());
+  }
+
+  function onHeaderSearchChange(value: string) {
+    setHeaderSearch(value);
+    if (!foodMenuSearch) return;
+    if (headerSearchTimer.current) clearTimeout(headerSearchTimer.current);
+    headerSearchTimer.current = setTimeout(() => {
+      runFoodSearch(value);
+    }, 280);
+  }
+
+  useEffect(() => {
+    if (activeGroupIds.length === 0) return;
+    setExpandedGroups((current) => {
+      const next = { ...current };
+      let changed = false;
+      for (const id of activeGroupIds) {
+        if (!next[id]) {
+          next[id] = true;
+          changed = true;
+        }
+      }
+      return changed ? next : current;
+    });
+  }, [activeGroupIds]);
 
   useEffect(() => {
     function onDocClick(event: MouseEvent) {
@@ -38,9 +149,30 @@ export function AdminLayout({
     return () => document.removeEventListener("mousedown", onDocClick);
   }, []);
 
+  useEffect(() => {
+    if (!navOpen) return;
+    function onKey(event: KeyboardEvent) {
+      if (event.key === "Escape") setNavOpen(false);
+    }
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [navOpen]);
+
   function logout() {
     clearAuthSession();
     navigate(PATHS.adminLogin);
+  }
+
+  function toggleGroup(group: AdminNavGroup) {
+    setExpandedGroups((current) => ({
+      ...current,
+      [group.id]: !current[group.id],
+    }));
+  }
+
+  function go(to: string) {
+    navigate(to);
+    setNavOpen(false);
   }
 
   return (
@@ -56,29 +188,95 @@ export function AdminLayout({
 
       <aside className="ad-sidebar" aria-label="Admin navigation">
         <div className="ad-brand">
-          <span className="ad-brand__mark">aa</span>
+          <span className="ad-brand__mark" aria-hidden="true">
+            aa
+          </span>
           <div className="ad-brand__text">
-            <strong>aahaa admin</strong>
-            <small>Operations console</small>
+            <strong>aahaa</strong>
+            <small>Admin console</small>
           </div>
         </div>
+
         <nav className="ad-nav">
-          {ADMIN_NAV.map((item) => (
-            <button
-              key={item.path}
-              type="button"
-              className={path === item.path ? "is-active" : undefined}
-              onClick={() => navigate(item.path)}
-            >
-              <span className="ad-nav__dot" aria-hidden="true" />
-              {item.label}
-            </button>
-          ))}
+          {ADMIN_NAV.map((entry) => {
+            if (entry.kind === "link") {
+              const active = isAdminNavPathActive(path, entry.path);
+              return (
+                <button
+                  key={adminNavLeafKey(entry)}
+                  type="button"
+                  className={`ad-nav__link${active ? " is-active" : ""}`}
+                  aria-current={active ? "page" : undefined}
+                  onClick={() => go(entry.path)}
+                >
+                  <span className="ad-nav__label">{entry.label}</span>
+                </button>
+              );
+            }
+
+            const open = Boolean(expandedGroups[entry.id]) || isAdminNavGroupActive(path, entry);
+            const hubActive =
+              Boolean(entry.hubPath) && isAdminNavPathActive(path, entry.hubPath!);
+            return (
+              <div
+                key={entry.id}
+                className={`ad-nav__group${isAdminNavGroupActive(path, entry) ? " is-current" : ""}`}
+              >
+                <div className="ad-nav__group-row">
+                  <button
+                    type="button"
+                    className={`ad-nav__group-btn${hubActive ? " is-hub-active" : ""}`}
+                    aria-current={hubActive ? "page" : undefined}
+                    onClick={() => {
+                      if (entry.hubPath) {
+                        setExpandedGroups((current) => ({
+                          ...current,
+                          [entry.id]: true,
+                        }));
+                        go(entry.hubPath);
+                        return;
+                      }
+                      toggleGroup(entry);
+                    }}
+                  >
+                    <span className="ad-nav__label">{entry.label}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="ad-nav__group-chevron"
+                    aria-expanded={open}
+                    aria-label={`${open ? "Collapse" : "Expand"} ${entry.label}`}
+                    onClick={() => toggleGroup(entry)}
+                  >
+                    <ChevronIcon open={open} />
+                  </button>
+                </div>
+                {open ? (
+                  <div className="ad-nav__children" role="group" aria-label={entry.label}>
+                    {entry.children.map((child) => {
+                      const active = isAdminNavPathActive(path, child.path);
+                      return (
+                        <button
+                          key={adminNavLeafKey(child)}
+                          type="button"
+                          className={`ad-nav__link ad-nav__link--child${active ? " is-active" : ""}`}
+                          aria-current={active ? "page" : undefined}
+                          onClick={() => go(child.path)}
+                        >
+                          <span className="ad-nav__label">{child.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                ) : null}
+              </div>
+            );
+          })}
         </nav>
+
         <div className="ad-sidebar__foot">
-          <button type="button" onClick={() => navigate(PATHS.home)}>
-            <span className="ad-nav__dot" aria-hidden="true" />
-            Customer website
+          <button type="button" className="ad-nav__link" onClick={() => go(PATHS.home)}>
+            <span className="ad-nav__label">Customer website</span>
           </button>
         </div>
       </aside>
@@ -88,41 +286,85 @@ export function AdminLayout({
           <div className="ad-header__left">
             <button
               type="button"
-              className="ad-icon-btn"
+              className="ad-icon-btn ad-icon-btn--menu"
               aria-label="Open menu"
+              aria-expanded={navOpen}
               onClick={() => setNavOpen(true)}
             >
-              ☰
+              <span aria-hidden="true">☰</span>
             </button>
-            <div>
+            <div className="ad-header__titles">
               <h1>{title}</h1>
-              <p>{subtitle}</p>
+              {subtitle ? <p>{subtitle}</p> : null}
             </div>
           </div>
 
-          <div className="ad-profile" ref={menuRef}>
+          <div className="ad-header__tools">
+            {foodMenuSearch ? (
+              <label className="ad-search">
+                <span className="visually-hidden">Search food or chef</span>
+                <input
+                  type="search"
+                  value={headerSearch}
+                  placeholder="Search food or chef"
+                  title="Search food items by name or chef"
+                  onChange={(event) => onHeaderSearchChange(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter") {
+                      event.preventDefault();
+                      if (headerSearchTimer.current) {
+                        clearTimeout(headerSearchTimer.current);
+                        headerSearchTimer.current = null;
+                      }
+                      runFoodSearch(headerSearch);
+                    }
+                  }}
+                />
+              </label>
+            ) : null}
+
             <button
               type="button"
-              className="ad-profile__btn"
-              aria-expanded={menuOpen}
-              onClick={() => setMenuOpen((open) => !open)}
+              className="ad-icon-btn"
+              aria-label="Notifications"
+              title="Open notifications"
+              onClick={() => go(PATHS.adminNotifications)}
             >
-              <span className="ad-avatar">{initials}</span>
-              <span className="ad-profile__meta">
-                <strong>{profile.fullName ?? "Administrator"}</strong>
-                <small>{profile.email ?? profile.phone ?? "admin"}</small>
-              </span>
+              <BellIcon />
             </button>
-            {menuOpen ? (
-              <div className="ad-menu" role="menu">
-                <button type="button" role="menuitem" onClick={() => navigate(PATHS.adminSettings)}>
-                  Settings
-                </button>
-                <button type="button" role="menuitem" onClick={logout}>
-                  Log out
-                </button>
-              </div>
-            ) : null}
+
+            <div className="ad-profile" ref={menuRef}>
+              <button
+                type="button"
+                className="ad-profile__btn"
+                aria-expanded={menuOpen}
+                aria-haspopup="menu"
+                onClick={() => setMenuOpen((open) => !open)}
+              >
+                <span className="ad-avatar">{initials}</span>
+                <span className="ad-profile__meta">
+                  <strong>{profile.fullName ?? "Administrator"}</strong>
+                  <small>{profile.email ?? profile.phone ?? "admin"}</small>
+                </span>
+              </button>
+              {menuOpen ? (
+                <div className="ad-menu" role="menu">
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      go(PATHS.adminSettings);
+                    }}
+                  >
+                    Settings
+                  </button>
+                  <button type="button" role="menuitem" onClick={logout}>
+                    Log out
+                  </button>
+                </div>
+              ) : null}
+            </div>
           </div>
         </header>
         <div className="ad-content">{children}</div>

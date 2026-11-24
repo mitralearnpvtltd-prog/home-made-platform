@@ -603,6 +603,37 @@ export function getOrder(orderId: string, signal?: AbortSignal): Promise<Order> 
   });
 }
 
+/** Live partner GPS for an owned order (Phase 1 Nest read API). */
+export type OrderDeliveryLocationActive = {
+  active: true;
+  latitude: number;
+  longitude: number;
+  recordedAt: string;
+  headingDegrees: number | null;
+};
+
+export type OrderDeliveryLocationInactive = {
+  active: false;
+};
+
+export type OrderDeliveryLocation =
+  | OrderDeliveryLocationActive
+  | OrderDeliveryLocationInactive;
+
+export function getOrderDeliveryLocation(
+  orderId: string,
+  signal?: AbortSignal,
+): Promise<OrderDeliveryLocation> {
+  return apiRequest<OrderDeliveryLocation>(
+    `/orders/${encodeURIComponent(orderId)}/delivery-location`,
+    {
+      method: "GET",
+      auth: true,
+      signal,
+    },
+  );
+}
+
 export type CashfreePaymentSession = {
   orderId: string;
   orderNumber: string;
@@ -750,7 +781,7 @@ export type AdminCookApplicationListItem = {
   reviewed_at: string | null;
 };
 
-export type AdminDeliveryPartnerListItem = {
+export type AdminDeliveryPartnerApplicationListItem = {
   id: string;
   applicationId: string;
   status: ApplicationStatusFilter;
@@ -777,9 +808,9 @@ export function listAdminCookApplications(
 export function listAdminDeliveryPartnerApplications(
   status?: ApplicationStatusFilter,
   signal?: AbortSignal,
-): Promise<AdminDeliveryPartnerListItem[]> {
+): Promise<AdminDeliveryPartnerApplicationListItem[]> {
   const search = status ? `?status=${encodeURIComponent(status)}` : "";
-  return apiRequest<AdminDeliveryPartnerListItem[]>(
+  return apiRequest<AdminDeliveryPartnerApplicationListItem[]>(
     `/applications/admin/delivery-partner${search}`,
     { method: "GET", auth: true, signal },
   );
@@ -826,6 +857,15 @@ export type AdminSession = {
   profile: AuthProfile;
 };
 
+export type AdminOrderStatusCounts = {
+  placed: number;
+  confirmed: number;
+  preparing: number;
+  ready_for_pickup: number;
+  completed: number;
+  cancelled: number;
+};
+
 export type AdminDashboard = {
   generatedAt: string;
   metrics: {
@@ -833,16 +873,24 @@ export type AdminDashboard = {
     todayOrders: number;
     pendingOrders: number;
     completedOrders: number;
+    cancelledOrders: number;
+    failedPayments: number;
+    activeDeliveryPartners: number;
     totalRevenue: number;
     listedKitchens: number;
     registeredCustomers: number;
     pendingCookApplications: number;
     pendingDeliveryApplications: number;
+    unassignedOrders: number;
+    orderStatusCounts: AdminOrderStatusCounts;
   };
   notes: {
     kitchens: string;
     customers: string;
     revenue: string;
+    confirmedStatus: string;
+    activeDeliveryPartners: string;
+    unassignedOrders: string;
   };
   salesOverview: Array<{
     date: string;
@@ -856,6 +904,8 @@ export type AdminDashboard = {
     paymentStatus: string;
     total: number;
     collectorName: string;
+    kitchenName: string | null;
+    pickupStopName: string | null;
     createdAt: string;
   }>;
   recentApplications: Array<{
@@ -878,6 +928,1607 @@ export function getAdminSession(signal?: AbortSignal): Promise<AdminSession> {
 
 export function getAdminDashboard(signal?: AbortSignal): Promise<AdminDashboard> {
   return apiRequest<AdminDashboard>("/admin/dashboard", {
+    method: "GET",
+    auth: true,
+    signal,
+  });
+}
+
+export type AdminKitchenSortField = "created_at" | "name";
+export type AdminKitchenSortOrder = "asc" | "desc";
+
+export type AdminKitchenListItem = {
+  id: string;
+  kitchenName: string;
+  cookId: string;
+  chefName: string;
+  isVerified: boolean;
+  hasMenu: boolean;
+  isVegetarian: boolean | null;
+  rating: number | null;
+  reviewCount: number;
+  fromPrice: number | null;
+  photoUrl: string | null;
+  createdAt: string;
+};
+
+export type AdminKitchenListResponse = {
+  items: AdminKitchenListItem[];
+  total: number;
+  page: number;
+  pageSize: number;
+  totalPages: number;
+  sort: AdminKitchenSortField;
+  order: AdminKitchenSortOrder;
+};
+
+export type AdminKitchenListParams = {
+  q?: string;
+  verified?: boolean;
+  page?: number;
+  pageSize?: number;
+  sort?: AdminKitchenSortField;
+  order?: AdminKitchenSortOrder;
+};
+
+export function listAdminKitchens(
+  params: AdminKitchenListParams = {},
+  signal?: AbortSignal,
+): Promise<AdminKitchenListResponse> {
+  const search = new URLSearchParams();
+  if (params.q?.trim()) search.set("q", params.q.trim());
+  if (params.verified === true) search.set("verified", "true");
+  if (params.verified === false) search.set("verified", "false");
+  if (params.page != null) search.set("page", String(params.page));
+  if (params.pageSize != null) search.set("pageSize", String(params.pageSize));
+  if (params.sort) search.set("sort", params.sort);
+  if (params.order) search.set("order", params.order);
+  const qs = search.toString();
+  return apiRequest<AdminKitchenListResponse>(
+    `/admin/kitchens${qs ? `?${qs}` : ""}`,
+    { method: "GET", auth: true, signal },
+  );
+}
+
+export type AdminCookOfferType = "meals-snacks" | "snacks";
+
+export type CreateAdminKitchenBody = {
+  kitchenName: string;
+  chefName: string;
+  tagline?: string;
+  blurb?: string;
+  offerLabel?: string;
+  offerType?: AdminCookOfferType;
+  fromPrice?: number;
+  photoUrl?: string;
+  isVegetarian?: boolean | null;
+};
+
+export function createAdminKitchen(
+  body: CreateAdminKitchenBody,
+  signal?: AbortSignal,
+): Promise<AdminKitchenListItem> {
+  return apiRequest<AdminKitchenListItem>("/admin/kitchens", {
+    method: "POST",
+    auth: true,
+    body,
+    signal,
+  });
+}
+
+export type AdminKitchenPhotoUploadResult = {
+  photoUrl: string;
+  storagePath: string;
+  bucket: string;
+};
+
+/**
+ * Multipart upload to POST /admin/kitchens/upload-photo.
+ * Does not set Content-Type so the browser supplies the multipart boundary.
+ * Never sends or receives service-role credentials.
+ */
+export async function uploadAdminKitchenPhoto(
+  file: File,
+  signal?: AbortSignal,
+): Promise<AdminKitchenPhotoUploadResult> {
+  const form = new FormData();
+  form.append("file", file);
+
+  const headers = new Headers();
+  const token = getAccessToken();
+  if (token) {
+    headers.set("Authorization", `Bearer ${token}`);
+  }
+
+  let response: Response;
+  try {
+    response = await fetch(buildUrl("/admin/kitchens/upload-photo"), {
+      method: "POST",
+      headers,
+      body: form,
+      signal,
+    });
+  } catch (error) {
+    const message =
+      error instanceof Error ? error.message : "Network request failed";
+    throw new ApiError(`Unable to reach the API: ${message}`, 0, error);
+  }
+
+  if (!response.ok) {
+    const { message, details } = await parseErrorMessage(response);
+    throw new ApiError(message, response.status, details);
+  }
+
+  const contentType = response.headers.get("content-type") ?? "";
+  if (!contentType.includes("application/json")) {
+    throw new ApiError(
+      `Expected JSON response but received "${contentType || "unknown"}"`,
+      response.status,
+    );
+  }
+
+  return (await response.json()) as AdminKitchenPhotoUploadResult;
+}
+
+/** Food / Menu Phase 1 */
+export type AdminFoodCategoryCode = "meals" | "breakfast" | "snacks";
+export type AdminFoodSpiceLevel = "Mild" | "Medium" | "Hot";
+export type AdminFoodMenuSortField = "created_at" | "name" | "price";
+export type AdminFoodMenuSortOrder = "asc" | "desc";
+
+export type AdminFoodMenuMetrics = {
+  totalFoodItems: number;
+  availableItems: number;
+  outOfStock: number;
+  pendingApproval: null;
+  pendingApprovalNote: string;
+};
+
+export type AdminFoodCategory = {
+  id: string;
+  code: string;
+  name: string;
+  sortOrder: number;
+};
+
+export type AdminFoodItemListItem = {
+  id: string;
+  code: string | null;
+  name: string;
+  description: string | null;
+  price: number;
+  spiceLevel: string | null;
+  isAvailable: boolean;
+  sortOrder: number;
+  createdAt: string;
+  updatedAt: string;
+  category: AdminFoodCategory | null;
+  kitchenId: string;
+  kitchenName: string;
+  cookId: string;
+  chefName: string;
+  imageUrl: string | null;
+};
+
+export type AdminFoodItemListResponse = {
+  items: AdminFoodItemListItem[];
+  total: number;
+  page: number;
+  pageSize: number;
+  totalPages: number;
+};
+
+export type AdminFoodItemDetail = AdminFoodItemListItem & {
+  allergens: string[];
+  tags: string[];
+  ingredients: string[];
+  images: Array<{
+    id: string;
+    url: string;
+    imageKind: string;
+    label: string | null;
+    sortOrder: number;
+  }>;
+};
+
+export type AdminFoodItemListParams = {
+  q?: string;
+  kitchenId?: string;
+  categoryCode?: AdminFoodCategoryCode;
+  available?: boolean;
+  page?: number;
+  pageSize?: number;
+  sort?: AdminFoodMenuSortField;
+  order?: AdminFoodMenuSortOrder;
+};
+
+export type UpdateAdminFoodItemBody = {
+  name?: string;
+  description?: string | null;
+  price?: number;
+  categoryId?: string;
+  spiceLevel?: AdminFoodSpiceLevel | null;
+};
+
+function foodMenuSearchParams(params: AdminFoodItemListParams): string {
+  const search = new URLSearchParams();
+  if (params.q?.trim()) search.set("q", params.q.trim());
+  if (params.kitchenId) search.set("kitchenId", params.kitchenId);
+  if (params.categoryCode) search.set("categoryCode", params.categoryCode);
+  if (params.available === true) search.set("available", "true");
+  if (params.available === false) search.set("available", "false");
+  if (params.page != null) search.set("page", String(params.page));
+  if (params.pageSize != null) search.set("pageSize", String(params.pageSize));
+  if (params.sort) search.set("sort", params.sort);
+  if (params.order) search.set("order", params.order);
+  return search.toString();
+}
+
+export function getAdminFoodMenuMetrics(
+  signal?: AbortSignal,
+): Promise<AdminFoodMenuMetrics> {
+  return apiRequest<AdminFoodMenuMetrics>("/admin/food-menu/metrics", {
+    method: "GET",
+    auth: true,
+    signal,
+  });
+}
+
+export function listAdminFoodCategories(
+  signal?: AbortSignal,
+): Promise<AdminFoodCategory[]> {
+  return apiRequest<AdminFoodCategory[]>("/admin/food-menu/categories", {
+    method: "GET",
+    auth: true,
+    signal,
+  });
+}
+
+export function listAdminFoodItems(
+  params: AdminFoodItemListParams = {},
+  signal?: AbortSignal,
+): Promise<AdminFoodItemListResponse> {
+  const qs = foodMenuSearchParams(params);
+  return apiRequest<AdminFoodItemListResponse>(
+    `/admin/food-menu/items${qs ? `?${qs}` : ""}`,
+    { method: "GET", auth: true, signal },
+  );
+}
+
+export function getAdminFoodItem(
+  id: string,
+  signal?: AbortSignal,
+): Promise<AdminFoodItemDetail> {
+  return apiRequest<AdminFoodItemDetail>(
+    `/admin/food-menu/items/${encodeURIComponent(id)}`,
+    { method: "GET", auth: true, signal },
+  );
+}
+
+export function updateAdminFoodItem(
+  id: string,
+  body: UpdateAdminFoodItemBody,
+  signal?: AbortSignal,
+): Promise<AdminFoodItemDetail> {
+  return apiRequest<AdminFoodItemDetail>(
+    `/admin/food-menu/items/${encodeURIComponent(id)}`,
+    { method: "PATCH", auth: true, body, signal },
+  );
+}
+
+export function markAdminFoodOutOfStock(
+  id: string,
+  signal?: AbortSignal,
+): Promise<AdminFoodItemDetail> {
+  return apiRequest<AdminFoodItemDetail>(
+    `/admin/food-menu/items/${encodeURIComponent(id)}/out-of-stock`,
+    { method: "POST", auth: true, signal },
+  );
+}
+
+export function restoreAdminFoodAvailability(
+  id: string,
+  signal?: AbortSignal,
+): Promise<AdminFoodItemDetail> {
+  return apiRequest<AdminFoodItemDetail>(
+    `/admin/food-menu/items/${encodeURIComponent(id)}/restore`,
+    { method: "POST", auth: true, signal },
+  );
+}
+
+export function deleteAdminFoodItem(
+  id: string,
+  signal?: AbortSignal,
+): Promise<{ id: string; deleted: true }> {
+  return apiRequest<{ id: string; deleted: true }>(
+    `/admin/food-menu/items/${encodeURIComponent(id)}`,
+    { method: "DELETE", auth: true, signal },
+  );
+}
+
+/** Admin Analytics */
+export type AdminAnalyticsMetrics = {
+  totalOrders: number;
+  grossPaidRevenue: number;
+  totalCustomers: number;
+  totalHomeChefs: number;
+  totalRiders: number;
+  currency: string;
+  timezone: string;
+};
+
+export type AdminAnalyticsDayPoint = { date: string; value: number };
+export type AdminAnalyticsNamedCount = {
+  id: string;
+  label: string;
+  count: number;
+};
+
+export type AdminAnalyticsRangeParams = { from: string; to: string };
+
+export type AdminAnalyticsOverview = {
+  from: string;
+  to: string;
+  timezone: string;
+  ordersOverTime: AdminAnalyticsDayPoint[];
+  revenueOverTime: AdminAnalyticsDayPoint[];
+  orderStatusDistribution: AdminAnalyticsNamedCount[];
+};
+
+export type AdminAnalyticsRevenue = {
+  from: string;
+  to: string;
+  timezone: string;
+  grossPaidRevenueOverTime: AdminAnalyticsDayPoint[];
+  paymentStatusDistribution: AdminAnalyticsNamedCount[];
+  grossPaidRevenueTotal: number;
+  currency: string;
+};
+
+export type AdminAnalyticsChefs = {
+  from: string;
+  to: string;
+  timezone: string;
+  ordersByChef: AdminAnalyticsNamedCount[];
+  topChefsByOrderVolume: AdminAnalyticsNamedCount[];
+  verificationDistribution: AdminAnalyticsNamedCount[];
+};
+
+export type AdminAnalyticsRiders = {
+  timezone: string;
+  activeAssignmentsByRider: AdminAnalyticsNamedCount[];
+  accountStatusDistribution: AdminAnalyticsNamedCount[];
+};
+
+export type AdminAnalyticsCustomers = {
+  from: string;
+  to: string;
+  timezone: string;
+  registrationsOverTime: AdminAnalyticsDayPoint[];
+  orderFrequencyDistribution: AdminAnalyticsNamedCount[];
+  topCustomersByCompletedOrders: Array<{
+    id: string;
+    label: string;
+    completedOrders: number;
+  }>;
+};
+
+function analyticsRangeQs(params: AdminAnalyticsRangeParams): string {
+  const search = new URLSearchParams();
+  search.set("from", params.from);
+  search.set("to", params.to);
+  return search.toString();
+}
+
+export function getAdminAnalyticsMetrics(
+  signal?: AbortSignal,
+): Promise<AdminAnalyticsMetrics> {
+  return apiRequest<AdminAnalyticsMetrics>("/admin/analytics/metrics", {
+    method: "GET",
+    auth: true,
+    signal,
+  });
+}
+
+export function getAdminAnalyticsOverview(
+  params: AdminAnalyticsRangeParams,
+  signal?: AbortSignal,
+): Promise<AdminAnalyticsOverview> {
+  const qs = analyticsRangeQs(params);
+  return apiRequest<AdminAnalyticsOverview>(
+    `/admin/analytics/overview?${qs}`,
+    { method: "GET", auth: true, signal },
+  );
+}
+
+export function getAdminAnalyticsRevenue(
+  params: AdminAnalyticsRangeParams,
+  signal?: AbortSignal,
+): Promise<AdminAnalyticsRevenue> {
+  const qs = analyticsRangeQs(params);
+  return apiRequest<AdminAnalyticsRevenue>(
+    `/admin/analytics/revenue?${qs}`,
+    { method: "GET", auth: true, signal },
+  );
+}
+
+export function getAdminAnalyticsChefs(
+  params: AdminAnalyticsRangeParams,
+  signal?: AbortSignal,
+): Promise<AdminAnalyticsChefs> {
+  const qs = analyticsRangeQs(params);
+  return apiRequest<AdminAnalyticsChefs>(`/admin/analytics/chefs?${qs}`, {
+    method: "GET",
+    auth: true,
+    signal,
+  });
+}
+
+export function getAdminAnalyticsRiders(
+  signal?: AbortSignal,
+): Promise<AdminAnalyticsRiders> {
+  return apiRequest<AdminAnalyticsRiders>("/admin/analytics/riders", {
+    method: "GET",
+    auth: true,
+    signal,
+  });
+}
+
+export function getAdminAnalyticsCustomers(
+  params: AdminAnalyticsRangeParams,
+  signal?: AbortSignal,
+): Promise<AdminAnalyticsCustomers> {
+  const qs = analyticsRangeQs(params);
+  return apiRequest<AdminAnalyticsCustomers>(
+    `/admin/analytics/customers?${qs}`,
+    { method: "GET", auth: true, signal },
+  );
+}
+
+export type AdminCustomerSortField = "created_at" | "full_name";
+
+export type AdminCustomerSortOrder = "asc" | "desc";
+
+export type AdminCustomerListItem = {
+  id: string;
+  fullName: string | null;
+  phone: string | null;
+  email: string | null;
+  avatarUrl: string | null;
+  createdAt: string;
+  totalOrders: number;
+  completedOrders: number;
+  lastOrderAt: string | null;
+};
+
+export type AdminCustomerListResponse = {
+  items: AdminCustomerListItem[];
+  total: number;
+  page: number;
+  pageSize: number;
+  totalPages: number;
+  sort: AdminCustomerSortField;
+  order: AdminCustomerSortOrder;
+};
+
+export type AdminCustomerListParams = {
+  name?: string;
+  phone?: string;
+  registeredFrom?: string;
+  registeredTo?: string;
+  lastOrderFrom?: string;
+  lastOrderTo?: string;
+  minCompletedOrders?: number;
+  page?: number;
+  pageSize?: number;
+  sort?: AdminCustomerSortField;
+  order?: AdminCustomerSortOrder;
+};
+
+export type AdminCustomerRecentOrder = {
+  id: string;
+  orderNumber: string;
+  status: string;
+  paymentStatus: string;
+  total: number;
+  currency: string;
+  pickupStopName: string | null;
+  kitchenName: string | null;
+  createdAt: string;
+};
+
+export type AdminCustomerDetail = {
+  id: string;
+  fullName: string | null;
+  phone: string | null;
+  email: string | null;
+  avatarUrl: string | null;
+  createdAt: string;
+  orderSummary: {
+    totalOrders: number;
+    completedOrders: number;
+    lastOrderAt: string | null;
+  };
+  recentOrders: AdminCustomerRecentOrder[];
+};
+
+export function listAdminCustomers(
+  params: AdminCustomerListParams = {},
+  signal?: AbortSignal,
+): Promise<AdminCustomerListResponse> {
+  const search = new URLSearchParams();
+  if (params.name?.trim()) search.set("name", params.name.trim());
+  if (params.phone?.trim()) search.set("phone", params.phone.trim());
+  if (params.registeredFrom) search.set("registeredFrom", params.registeredFrom);
+  if (params.registeredTo) search.set("registeredTo", params.registeredTo);
+  if (params.lastOrderFrom) search.set("lastOrderFrom", params.lastOrderFrom);
+  if (params.lastOrderTo) search.set("lastOrderTo", params.lastOrderTo);
+  if (params.minCompletedOrders != null) {
+    search.set("minCompletedOrders", String(params.minCompletedOrders));
+  }
+  if (params.page != null) search.set("page", String(params.page));
+  if (params.pageSize != null) search.set("pageSize", String(params.pageSize));
+  if (params.sort) search.set("sort", params.sort);
+  if (params.order) search.set("order", params.order);
+  const qs = search.toString();
+  return apiRequest<AdminCustomerListResponse>(
+    `/admin/customers${qs ? `?${qs}` : ""}`,
+    { method: "GET", auth: true, signal },
+  );
+}
+
+export function getAdminCustomer(
+  id: string,
+  signal?: AbortSignal,
+): Promise<AdminCustomerDetail> {
+  return apiRequest<AdminCustomerDetail>(
+    `/admin/customers/${encodeURIComponent(id)}`,
+    { method: "GET", auth: true, signal },
+  );
+}
+
+export type AdminDeliveryPartnerAccountStatus =
+  | "active"
+  | "inactive"
+  | "suspended";
+
+export type AdminDeliveryPartnerSortField =
+  | "created_at"
+  | "display_name"
+  | "status";
+
+export type AdminDeliveryPartnerSortOrder = "asc" | "desc";
+
+export type AdminDeliveryPartnerCurrentDelivery = {
+  assignmentId: string;
+  orderId: string;
+  orderNumber: string | null;
+};
+
+export type AdminDeliveryPartnerListItem = {
+  id: string;
+  displayName: string;
+  status: AdminDeliveryPartnerAccountStatus;
+  phone: string | null;
+  createdAt: string;
+  currentDelivery: AdminDeliveryPartnerCurrentDelivery | null;
+};
+
+export type AdminDeliveryPartnerListResponse = {
+  items: AdminDeliveryPartnerListItem[];
+  total: number;
+  page: number;
+  pageSize: number;
+  totalPages: number;
+  sort: AdminDeliveryPartnerSortField;
+  order: AdminDeliveryPartnerSortOrder;
+};
+
+export type AdminDeliveryPartnerListParams = {
+  q?: string;
+  status?: AdminDeliveryPartnerAccountStatus;
+  currentlyDelivering?: boolean;
+  page?: number;
+  pageSize?: number;
+  sort?: AdminDeliveryPartnerSortField;
+  order?: AdminDeliveryPartnerSortOrder;
+};
+
+export function listAdminDeliveryPartners(
+  params: AdminDeliveryPartnerListParams = {},
+  signal?: AbortSignal,
+): Promise<AdminDeliveryPartnerListResponse> {
+  const search = new URLSearchParams();
+  if (params.q?.trim()) search.set("q", params.q.trim());
+  if (params.status) search.set("status", params.status);
+  if (params.currentlyDelivering === true) {
+    search.set("currentlyDelivering", "true");
+  }
+  if (params.page != null) search.set("page", String(params.page));
+  if (params.pageSize != null) search.set("pageSize", String(params.pageSize));
+  if (params.sort) search.set("sort", params.sort);
+  if (params.order) search.set("order", params.order);
+  const qs = search.toString();
+  return apiRequest<AdminDeliveryPartnerListResponse>(
+    `/admin/delivery-partners${qs ? `?${qs}` : ""}`,
+    { method: "GET", auth: true, signal },
+  );
+}
+
+export type CreateAdminDeliveryPartnerBody = {
+  displayName: string;
+  phone: string;
+  status?: AdminDeliveryPartnerAccountStatus;
+};
+
+export function createAdminDeliveryPartner(
+  body: CreateAdminDeliveryPartnerBody,
+  signal?: AbortSignal,
+): Promise<AdminDeliveryPartnerListItem> {
+  return apiRequest<AdminDeliveryPartnerListItem>("/admin/delivery-partners", {
+    method: "POST",
+    auth: true,
+    body,
+    signal,
+  });
+}
+
+export type AdminOrderStatus =
+  | "placed"
+  | "confirmed"
+  | "preparing"
+  | "ready_for_pickup"
+  | "completed"
+  | "cancelled";
+
+export type AdminPaymentStatus = "pending" | "paid" | "failed" | "refunded";
+
+export type AdminOrderSortField =
+  | "created_at"
+  | "updated_at"
+  | "total"
+  | "order_number"
+  | "status"
+  | "payment_status"
+  | "priority"
+  | "priority_medium";
+
+export type AdminOrderSortOrder = "asc" | "desc";
+
+export type AdminOrderPriority = "high" | "medium" | "low";
+
+export type AdminOrderCustomer = {
+  id: string;
+  fullName: string | null;
+  email: string | null;
+  phone: string | null;
+};
+
+export type AdminOrderItem = {
+  id: string;
+  dishId: string | null;
+  dishCode: string;
+  dishName: string;
+  unitPrice: number;
+  quantity: number;
+  lineTotal: number;
+};
+
+export type AdminOrderListItem = {
+  id: string;
+  orderNumber: string;
+  status: AdminOrderStatus;
+  paymentStatus: AdminPaymentStatus;
+  /** Waiting-time priority; null for completed/cancelled. */
+  priority: AdminOrderPriority | null;
+  paymentProvider: "cashfree" | null;
+  total: number;
+  currency: string;
+  collectorName: string;
+  kitchenId: string;
+  kitchenName: string | null;
+  pickupStopName: string;
+  journeyFrom?: string | null;
+  journeyTo?: string | null;
+  busNumber?: string | null;
+  customer: AdminOrderCustomer | null;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type AdminOrderDetail = {
+  id: string;
+  orderNumber: string;
+  status: AdminOrderStatus;
+  paymentStatus: AdminPaymentStatus;
+  priority: AdminOrderPriority | null;
+  paymentProvider: "cashfree" | null;
+  collectorName: string;
+  collectorPhone: string;
+  collectionPoint: string | null;
+  kitchenNote: string | null;
+  pickupNote: string | null;
+  kitchenId: string;
+  kitchenName: string | null;
+  pickupStopName: string;
+  pickupTime: string | null;
+  journeyFrom: string | null;
+  journeyTo: string | null;
+  journeyDate: string | null;
+  busNumber: string | null;
+  seatNumber: string | null;
+  subtotal: number;
+  pickupServiceFee: number;
+  taxAmount: number;
+  total: number;
+  currency: string;
+  items: AdminOrderItem[];
+  itemCount: number;
+  customer: AdminOrderCustomer | null;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type AdminOrderListResponse = {
+  items: AdminOrderListItem[];
+  total: number;
+  page: number;
+  pageSize: number;
+  totalPages: number;
+  sort: AdminOrderSortField;
+  order: AdminOrderSortOrder;
+};
+
+export type AdminOrderListParams = {
+  q?: string;
+  /** Partial match on journey_from / journey_to snapshots. */
+  journey?: string;
+  /** Partial match on orders.bus_number snapshot. */
+  busNumber?: string;
+  status?: AdminOrderStatus;
+  paymentStatus?: AdminPaymentStatus;
+  from?: string;
+  to?: string;
+  /** Orders with no active delivery partner assignment. */
+  unassigned?: boolean;
+  page?: number;
+  pageSize?: number;
+  sort?: AdminOrderSortField;
+  order?: AdminOrderSortOrder;
+};
+
+export function listAdminOrders(
+  params: AdminOrderListParams = {},
+  signal?: AbortSignal,
+): Promise<AdminOrderListResponse> {
+  const search = new URLSearchParams();
+  if (params.q?.trim()) search.set("q", params.q.trim());
+  if (params.journey?.trim()) search.set("journey", params.journey.trim());
+  if (params.busNumber?.trim()) search.set("busNumber", params.busNumber.trim());
+  if (params.status) search.set("status", params.status);
+  if (params.paymentStatus) search.set("paymentStatus", params.paymentStatus);
+  if (params.from) search.set("from", params.from);
+  if (params.to) search.set("to", params.to);
+  if (params.unassigned === true) search.set("unassigned", "true");
+  if (params.page != null) search.set("page", String(params.page));
+  if (params.pageSize != null) search.set("pageSize", String(params.pageSize));
+  if (params.sort) search.set("sort", params.sort);
+  if (params.order) search.set("order", params.order);
+  const qs = search.toString();
+  return apiRequest<AdminOrderListResponse>(
+    `/admin/orders${qs ? `?${qs}` : ""}`,
+    { method: "GET", auth: true, signal },
+  );
+}
+
+export function getAdminOrder(
+  orderId: string,
+  signal?: AbortSignal,
+): Promise<AdminOrderDetail> {
+  return apiRequest<AdminOrderDetail>(
+    `/admin/orders/${encodeURIComponent(orderId)}`,
+    { method: "GET", auth: true, signal },
+  );
+}
+
+export type AdminFinancePaymentStatus =
+  | "pending"
+  | "paid"
+  | "failed"
+  | "refunded";
+
+export type AdminFinanceMetrics = {
+  month: string | null;
+  from: string | null;
+  to: string | null;
+  timezone: "Asia/Kolkata";
+  paidGmv: number;
+  paidTransactions: number;
+  pendingPayments: number;
+  failedPayments: number;
+  currency: "INR";
+};
+
+export type AdminFinanceCustomer = {
+  id: string;
+  fullName: string | null;
+  email: string | null;
+  phone: string | null;
+};
+
+export type AdminFinanceTransaction = {
+  id: string;
+  orderNumber: string;
+  paymentStatus: AdminFinancePaymentStatus;
+  paymentProvider: "cashfree" | null;
+  total: number;
+  currency: string;
+  kitchenId: string;
+  kitchenName: string | null;
+  customer: AdminFinanceCustomer | null;
+  paymentDate: string;
+  createdAt: string;
+};
+
+export type AdminFinanceTransactionDetail = AdminFinanceTransaction & {
+  cashfreeOrderId: string | null;
+  cashfreePaymentId: string | null;
+  paymentVerifiedAt: string | null;
+};
+
+export type AdminFinanceTransactionListResponse = {
+  items: AdminFinanceTransaction[];
+  total: number;
+  page: number;
+  pageSize: number;
+  totalPages: number;
+  sort: string;
+  order: "asc" | "desc";
+  month: string | null;
+  from: string | null;
+  to: string | null;
+};
+
+export type AdminFinanceListParams = {
+  month?: string;
+  from?: string;
+  to?: string;
+  q?: string;
+  paymentStatus?: AdminFinancePaymentStatus;
+  page?: number;
+  pageSize?: number;
+  sort?: string;
+  order?: "asc" | "desc";
+};
+
+function financeSearchParams(params: AdminFinanceListParams): string {
+  const search = new URLSearchParams();
+  if (params.from && params.to) {
+    search.set("from", params.from);
+    search.set("to", params.to);
+  } else if (params.month) {
+    search.set("month", params.month);
+  }
+  if (params.q?.trim()) search.set("q", params.q.trim());
+  if (params.paymentStatus) search.set("paymentStatus", params.paymentStatus);
+  if (params.page != null) search.set("page", String(params.page));
+  if (params.pageSize != null) search.set("pageSize", String(params.pageSize));
+  if (params.sort) search.set("sort", params.sort);
+  if (params.order) search.set("order", params.order);
+  return search.toString();
+}
+
+export function getAdminFinanceMetrics(
+  params: Pick<AdminFinanceListParams, "month" | "from" | "to"> = {},
+  signal?: AbortSignal,
+): Promise<AdminFinanceMetrics> {
+  const search = new URLSearchParams();
+  if (params.from && params.to) {
+    search.set("from", params.from);
+    search.set("to", params.to);
+  } else if (params.month) {
+    search.set("month", params.month);
+  }
+  const qs = search.toString();
+  return apiRequest<AdminFinanceMetrics>(
+    `/admin/finance/metrics${qs ? `?${qs}` : ""}`,
+    { method: "GET", auth: true, signal },
+  );
+}
+
+export function listAdminFinanceTransactions(
+  params: AdminFinanceListParams = {},
+  signal?: AbortSignal,
+): Promise<AdminFinanceTransactionListResponse> {
+  const qs = financeSearchParams(params);
+  return apiRequest<AdminFinanceTransactionListResponse>(
+    `/admin/finance/transactions${qs ? `?${qs}` : ""}`,
+    { method: "GET", auth: true, signal },
+  );
+}
+
+export function getAdminFinanceTransaction(
+  id: string,
+  signal?: AbortSignal,
+): Promise<AdminFinanceTransactionDetail> {
+  return apiRequest<AdminFinanceTransactionDetail>(
+    `/admin/finance/transactions/${encodeURIComponent(id)}`,
+    { method: "GET", auth: true, signal },
+  );
+}
+
+/** Downloads CSV for the current month + filters (not JSON). */
+export async function exportAdminFinanceTransactionsCsv(
+  params: AdminFinanceListParams = {},
+  signal?: AbortSignal,
+): Promise<{ blob: Blob; filename: string }> {
+  const qs = financeSearchParams(params);
+  const headers = new Headers();
+  const token = getAccessToken();
+  if (token) headers.set("Authorization", `Bearer ${token}`);
+
+  let response: Response;
+  try {
+    response = await fetch(
+      buildUrl(`/admin/finance/transactions/export${qs ? `?${qs}` : ""}`),
+      { method: "GET", headers, signal },
+    );
+  } catch (error) {
+    const message =
+      error instanceof Error ? error.message : "Network request failed";
+    throw new ApiError(`Unable to reach the API: ${message}`, 0, error);
+  }
+
+  if (!response.ok) {
+    const { message, details } = await parseErrorMessage(response);
+    throw new ApiError(message, response.status, details);
+  }
+
+  const disposition = response.headers.get("Content-Disposition") ?? "";
+  const match = /filename="([^"]+)"/i.exec(disposition);
+  const filename =
+    match?.[1] ??
+    `aahaa-finance-transactions-${params.month ?? "export"}.csv`;
+  const blob = await response.blob();
+  return { blob, filename };
+}
+
+export type AdminBusRouteStatus = "active" | "inactive";
+
+export type AdminBusRouteSortField =
+  | "created_at"
+  | "name"
+  | "bus_number"
+  | "status";
+
+export type AdminBusRouteSortOrder = "asc" | "desc";
+
+export type AdminBusRouteLocation = {
+  id: string;
+  name: string;
+  city: string | null;
+  state: string;
+  locationType: string;
+};
+
+export type AdminBusRouteListItem = {
+  id: string;
+  name: string;
+  busNumber: string;
+  status: AdminBusRouteStatus;
+  fromLocation: AdminBusRouteLocation;
+  toLocation: AdminBusRouteLocation;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type AdminBusRouteListResponse = {
+  items: AdminBusRouteListItem[];
+  total: number;
+  page: number;
+  pageSize: number;
+  totalPages: number;
+  sort: AdminBusRouteSortField;
+  order: AdminBusRouteSortOrder;
+};
+
+export type AdminBusRouteMetrics = {
+  totalRoutes: number;
+  activeRoutes: number;
+  inactiveRoutes: number;
+  cancelledTrips: number;
+};
+
+export type AdminBusRouteListParams = {
+  name?: string;
+  busNumber?: string;
+  status?: AdminBusRouteStatus;
+  page?: number;
+  pageSize?: number;
+  sort?: AdminBusRouteSortField;
+  order?: AdminBusRouteSortOrder;
+};
+
+export type AdminBusRouteUpsertBody = {
+  name: string;
+  fromLocationId: string;
+  toLocationId: string;
+  busNumber: string;
+  status?: AdminBusRouteStatus;
+};
+
+export type AdminTripStatus =
+  | "scheduled"
+  | "active"
+  | "cancelled"
+  | "completed";
+
+export type AdminTripSortField = "service_date" | "created_at" | "status";
+
+export type AdminTripSortOrder = "asc" | "desc";
+
+export type AdminTripListItem = {
+  id: string;
+  busRouteId: string;
+  serviceDate: string;
+  status: AdminTripStatus;
+  notes: string | null;
+  createdAt: string;
+  updatedAt: string;
+  route: {
+    id: string;
+    name: string;
+    busNumber: string;
+    status: AdminBusRouteStatus;
+  } | null;
+};
+
+export type AdminTripListResponse = {
+  items: AdminTripListItem[];
+  total: number;
+  page: number;
+  pageSize: number;
+  totalPages: number;
+  sort: AdminTripSortField;
+  order: AdminTripSortOrder;
+};
+
+export type AdminTripListParams = {
+  busRouteId?: string;
+  routeName?: string;
+  busNumber?: string;
+  status?: AdminTripStatus;
+  serviceDateFrom?: string;
+  serviceDateTo?: string;
+  page?: number;
+  pageSize?: number;
+  sort?: AdminTripSortField;
+  order?: AdminTripSortOrder;
+};
+
+export function getAdminBusRouteMetrics(
+  signal?: AbortSignal,
+): Promise<AdminBusRouteMetrics> {
+  return apiRequest<AdminBusRouteMetrics>("/admin/bus-routes/metrics", {
+    method: "GET",
+    auth: true,
+    signal,
+  });
+}
+
+export function listAdminBusRoutes(
+  params: AdminBusRouteListParams = {},
+  signal?: AbortSignal,
+): Promise<AdminBusRouteListResponse> {
+  const search = new URLSearchParams();
+  if (params.name?.trim()) search.set("name", params.name.trim());
+  if (params.busNumber?.trim()) search.set("busNumber", params.busNumber.trim());
+  if (params.status) search.set("status", params.status);
+  if (params.page != null) search.set("page", String(params.page));
+  if (params.pageSize != null) search.set("pageSize", String(params.pageSize));
+  if (params.sort) search.set("sort", params.sort);
+  if (params.order) search.set("order", params.order);
+  const qs = search.toString();
+  return apiRequest<AdminBusRouteListResponse>(
+    `/admin/bus-routes${qs ? `?${qs}` : ""}`,
+    { method: "GET", auth: true, signal },
+  );
+}
+
+export function createAdminBusRoute(
+  body: AdminBusRouteUpsertBody,
+  signal?: AbortSignal,
+): Promise<AdminBusRouteListItem> {
+  return apiRequest<AdminBusRouteListItem>("/admin/bus-routes", {
+    method: "POST",
+    auth: true,
+    body,
+    signal,
+  });
+}
+
+export function updateAdminBusRoute(
+  id: string,
+  body: Partial<AdminBusRouteUpsertBody>,
+  signal?: AbortSignal,
+): Promise<AdminBusRouteListItem> {
+  return apiRequest<AdminBusRouteListItem>(
+    `/admin/bus-routes/${encodeURIComponent(id)}`,
+    { method: "PATCH", auth: true, body, signal },
+  );
+}
+
+export function activateAdminBusRoute(
+  id: string,
+  signal?: AbortSignal,
+): Promise<AdminBusRouteListItem> {
+  return apiRequest<AdminBusRouteListItem>(
+    `/admin/bus-routes/${encodeURIComponent(id)}/activate`,
+    { method: "POST", auth: true, signal },
+  );
+}
+
+export function deactivateAdminBusRoute(
+  id: string,
+  signal?: AbortSignal,
+): Promise<AdminBusRouteListItem> {
+  return apiRequest<AdminBusRouteListItem>(
+    `/admin/bus-routes/${encodeURIComponent(id)}/deactivate`,
+    { method: "POST", auth: true, signal },
+  );
+}
+
+export function deleteAdminBusRoute(
+  id: string,
+  signal?: AbortSignal,
+): Promise<{ id: string; deleted: true }> {
+  return apiRequest<{ id: string; deleted: true }>(
+    `/admin/bus-routes/${encodeURIComponent(id)}`,
+    { method: "DELETE", auth: true, signal },
+  );
+}
+
+export function listAdminTrips(
+  params: AdminTripListParams = {},
+  signal?: AbortSignal,
+): Promise<AdminTripListResponse> {
+  const search = new URLSearchParams();
+  if (params.busRouteId) search.set("busRouteId", params.busRouteId);
+  if (params.routeName?.trim()) search.set("routeName", params.routeName.trim());
+  if (params.busNumber?.trim()) search.set("busNumber", params.busNumber.trim());
+  if (params.status) search.set("status", params.status);
+  if (params.serviceDateFrom) search.set("serviceDateFrom", params.serviceDateFrom);
+  if (params.serviceDateTo) search.set("serviceDateTo", params.serviceDateTo);
+  if (params.page != null) search.set("page", String(params.page));
+  if (params.pageSize != null) search.set("pageSize", String(params.pageSize));
+  if (params.sort) search.set("sort", params.sort);
+  if (params.order) search.set("order", params.order);
+  const qs = search.toString();
+  return apiRequest<AdminTripListResponse>(
+    `/admin/trips${qs ? `?${qs}` : ""}`,
+    { method: "GET", auth: true, signal },
+  );
+}
+
+export type DeliveryActiveTracking = {
+  partnerId: string;
+  partnerStatus: string;
+  assignmentId: string | null;
+  orderId: string | null;
+  sessionId: string | null;
+  sessionStatus: string | null;
+  trackingEligible: boolean;
+};
+
+/** Partner-safe assigned order — no customer personal fields. */
+export type DeliveryAssignedOrder = {
+  assignmentId: string;
+  assignmentStatus: string;
+  orderId: string;
+  orderNumber: string;
+  orderStatus: string;
+  pickupStopName: string | null;
+  assignedAt: string;
+};
+
+export function listDeliveryAssignedOrders(
+  signal?: AbortSignal,
+): Promise<DeliveryAssignedOrder[]> {
+  return apiRequest<DeliveryAssignedOrder[]>("/delivery/orders", {
+    method: "GET",
+    auth: true,
+    signal,
+  });
+}
+
+export function getDeliveryTrackingActive(
+  signal?: AbortSignal,
+): Promise<DeliveryActiveTracking> {
+  return apiRequest<DeliveryActiveTracking>("/delivery/tracking/active", {
+    method: "GET",
+    auth: true,
+    signal,
+  });
+}
+
+export function startDeliveryTracking(
+  signal?: AbortSignal,
+): Promise<DeliveryActiveTracking> {
+  return apiRequest<DeliveryActiveTracking>("/delivery/tracking/start", {
+    method: "POST",
+    auth: true,
+    signal,
+  });
+}
+
+export function stopDeliveryTracking(
+  signal?: AbortSignal,
+): Promise<DeliveryActiveTracking> {
+  return apiRequest<DeliveryActiveTracking>("/delivery/tracking/stop", {
+    method: "POST",
+    auth: true,
+    signal,
+  });
+}
+
+export type DeliveryLocationPayload = {
+  sessionId: string;
+  latitude: number;
+  longitude: number;
+  recordedAt: string;
+  accuracyMeters?: number;
+  headingDegrees?: number;
+};
+
+export function postDeliveryLocation(
+  body: DeliveryLocationPayload,
+  signal?: AbortSignal,
+): Promise<{ ok: true }> {
+  return apiRequest<{ ok: true }>("/delivery/tracking/location", {
+    method: "POST",
+    auth: true,
+    body,
+    signal,
+  });
+}
+
+/* ---- Admin Support & Complaints ---- */
+
+export type AdminSupportRequesterRole =
+  | "customer"
+  | "cook"
+  | "delivery_partner";
+
+export type AdminSupportTicketStatus =
+  | "open"
+  | "in_progress"
+  | "waiting_on_user"
+  | "resolved"
+  | "closed";
+
+export type AdminSupportTicketPriority =
+  | "low"
+  | "normal"
+  | "high"
+  | "urgent";
+
+export type AdminSupportTicketCategory =
+  | "order"
+  | "payment"
+  | "pickup"
+  | "cook"
+  | "account"
+  | "app"
+  | "other";
+
+export type AdminSupportSortField =
+  | "created_at"
+  | "updated_at"
+  | "status"
+  | "priority"
+  | "public_id";
+
+export type AdminSupportSortOrder = "asc" | "desc";
+
+export type AdminSupportMetrics = {
+  totalTickets: number;
+  openTickets: number;
+  inProgressTickets: number;
+  resolvedTickets: number;
+};
+
+export type AdminSupportProfileSummary = {
+  id: string;
+  fullName: string | null;
+  email: string | null;
+  phone: string | null;
+};
+
+export type AdminSupportTicketListItem = {
+  id: string;
+  publicId: string;
+  subject: string;
+  category: AdminSupportTicketCategory;
+  status: AdminSupportTicketStatus;
+  priority: AdminSupportTicketPriority;
+  requesterRole: AdminSupportRequesterRole;
+  requester: AdminSupportProfileSummary | null;
+  locationLabel: string | null;
+  assignedAdmin: AdminSupportProfileSummary | null;
+  lastAdminMessageAt: string | null;
+  lastRequesterMessageAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type AdminSupportTicketListResponse = {
+  items: AdminSupportTicketListItem[];
+  page: number;
+  pageSize: number;
+  total: number;
+  totalPages: number;
+};
+
+export type AdminSupportTicketListParams = {
+  q?: string;
+  userType?: AdminSupportRequesterRole;
+  status?: AdminSupportTicketStatus;
+  newOnly?: boolean;
+  location?: string;
+  page?: number;
+  pageSize?: number;
+  sort?: AdminSupportSortField;
+  order?: AdminSupportSortOrder;
+};
+
+export type AdminSupportOrderSummary = {
+  id: string;
+  orderNumber: string;
+  status: string;
+  paymentStatus: string;
+  total: number;
+  currency: string;
+  pickupStopName: string | null;
+  createdAt: string;
+};
+
+export type AdminSupportLocationSummary = {
+  id: string;
+  name: string;
+  city: string | null;
+  state: string;
+  locationType: string;
+};
+
+export type AdminSupportMessage = {
+  id: string;
+  authorKind: "requester" | "admin" | "system";
+  author: AdminSupportProfileSummary | null;
+  body: string;
+  isInternal: boolean;
+  createdAt: string;
+};
+
+export type AdminSupportStatusEvent = {
+  id: string;
+  fromStatus: AdminSupportTicketStatus | null;
+  toStatus: AdminSupportTicketStatus;
+  changedBy: AdminSupportProfileSummary | null;
+  note: string | null;
+  createdAt: string;
+};
+
+export type AdminSupportTicketDetail = {
+  id: string;
+  publicId: string;
+  subject: string;
+  description: string | null;
+  category: AdminSupportTicketCategory;
+  status: AdminSupportTicketStatus;
+  priority: AdminSupportTicketPriority;
+  channel: string;
+  requesterRole: AdminSupportRequesterRole;
+  requester: AdminSupportProfileSummary | null;
+  assignedAdmin: AdminSupportProfileSummary | null;
+  createdBy: AdminSupportProfileSummary | null;
+  order: AdminSupportOrderSummary | null;
+  location: AdminSupportLocationSummary | null;
+  locationLabel: string | null;
+  lastAdminMessageAt: string | null;
+  lastRequesterMessageAt: string | null;
+  resolvedAt: string | null;
+  closedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+  messages: AdminSupportMessage[];
+  statusHistory: AdminSupportStatusEvent[];
+};
+
+export type AdminSupportUserSearchItem = {
+  profileId: string;
+  displayName: string | null;
+  email: string | null;
+  phone: string | null;
+  userType: AdminSupportRequesterRole;
+};
+
+export type AdminSupportUserSearchResponse = {
+  items: AdminSupportUserSearchItem[];
+  page: number;
+  pageSize: number;
+  total: number;
+  totalPages: number;
+};
+
+export type CreateAdminSupportTicketBody = {
+  userType: AdminSupportRequesterRole;
+  requesterProfileId: string;
+  subject: string;
+  category: AdminSupportTicketCategory;
+  description: string;
+  priority?: AdminSupportTicketPriority;
+  orderId?: string;
+  locationId?: string;
+  locationLabel?: string;
+  assignedAdminProfileId?: string;
+};
+
+export type CreateAdminSupportMessageBody = {
+  body: string;
+  isInternal?: boolean;
+};
+
+export type UpdateAdminSupportTicketBody = {
+  status?: AdminSupportTicketStatus;
+  priority?: AdminSupportTicketPriority;
+  assignedAdminProfileId?: string | null;
+};
+
+export function getAdminSupportMetrics(
+  signal?: AbortSignal,
+): Promise<AdminSupportMetrics> {
+  return apiRequest<AdminSupportMetrics>("/admin/support/metrics", {
+    method: "GET",
+    auth: true,
+    signal,
+  });
+}
+
+export function listAdminSupportTickets(
+  params: AdminSupportTicketListParams = {},
+  signal?: AbortSignal,
+): Promise<AdminSupportTicketListResponse> {
+  const search = new URLSearchParams();
+  if (params.q?.trim()) search.set("q", params.q.trim());
+  if (params.userType) search.set("userType", params.userType);
+  if (params.status) search.set("status", params.status);
+  if (params.newOnly) search.set("newOnly", "true");
+  if (params.location?.trim()) search.set("location", params.location.trim());
+  if (params.page != null) search.set("page", String(params.page));
+  if (params.pageSize != null) search.set("pageSize", String(params.pageSize));
+  if (params.sort) search.set("sort", params.sort);
+  if (params.order) search.set("order", params.order);
+  const qs = search.toString();
+  return apiRequest<AdminSupportTicketListResponse>(
+    `/admin/support/tickets${qs ? `?${qs}` : ""}`,
+    { method: "GET", auth: true, signal },
+  );
+}
+
+export function getAdminSupportTicket(
+  id: string,
+  signal?: AbortSignal,
+): Promise<AdminSupportTicketDetail> {
+  return apiRequest<AdminSupportTicketDetail>(`/admin/support/tickets/${id}`, {
+    method: "GET",
+    auth: true,
+    signal,
+  });
+}
+
+export function createAdminSupportTicket(
+  body: CreateAdminSupportTicketBody,
+  signal?: AbortSignal,
+): Promise<AdminSupportTicketDetail> {
+  return apiRequest<AdminSupportTicketDetail>("/admin/support/tickets", {
+    method: "POST",
+    auth: true,
+    body,
+    signal,
+  });
+}
+
+export function addAdminSupportMessage(
+  id: string,
+  body: CreateAdminSupportMessageBody,
+  signal?: AbortSignal,
+): Promise<AdminSupportTicketDetail> {
+  return apiRequest<AdminSupportTicketDetail>(
+    `/admin/support/tickets/${id}/messages`,
+    { method: "POST", auth: true, body, signal },
+  );
+}
+
+export function updateAdminSupportTicket(
+  id: string,
+  body: UpdateAdminSupportTicketBody,
+  signal?: AbortSignal,
+): Promise<AdminSupportTicketDetail> {
+  return apiRequest<AdminSupportTicketDetail>(`/admin/support/tickets/${id}`, {
+    method: "PATCH",
+    auth: true,
+    body,
+    signal,
+  });
+}
+
+export function searchAdminSupportUsers(
+  params: {
+    userType?: AdminSupportRequesterRole;
+    q?: string;
+    page?: number;
+    pageSize?: number;
+  } = {},
+  signal?: AbortSignal,
+): Promise<AdminSupportUserSearchResponse> {
+  const search = new URLSearchParams();
+  if (params.userType) search.set("userType", params.userType);
+  if (params.q?.trim()) search.set("q", params.q.trim());
+  if (params.page != null) search.set("page", String(params.page));
+  if (params.pageSize != null) search.set("pageSize", String(params.pageSize));
+  const qs = search.toString();
+  return apiRequest<AdminSupportUserSearchResponse>(
+    `/admin/support/users${qs ? `?${qs}` : ""}`,
+    { method: "GET", auth: true, signal },
+  );
+}
+
+export type AdminSupportAdminSearchItem = {
+  profileId: string;
+  displayName: string | null;
+  email: string | null;
+  phone: string | null;
+};
+
+export type AdminSupportAdminSearchResponse = {
+  items: AdminSupportAdminSearchItem[];
+  page: number;
+  pageSize: number;
+  total: number;
+  totalPages: number;
+};
+
+export function searchAdminSupportAdmins(
+  params: { q?: string; page?: number; pageSize?: number } = {},
+  signal?: AbortSignal,
+): Promise<AdminSupportAdminSearchResponse> {
+  const search = new URLSearchParams();
+  if (params.q?.trim()) search.set("q", params.q.trim());
+  if (params.page != null) search.set("page", String(params.page));
+  if (params.pageSize != null) search.set("pageSize", String(params.pageSize));
+  const qs = search.toString();
+  return apiRequest<AdminSupportAdminSearchResponse>(
+    `/admin/support/admins${qs ? `?${qs}` : ""}`,
+    { method: "GET", auth: true, signal },
+  );
+}
+
+export function searchAdminSupportLocations(
+  params: { q?: string; page?: number; pageSize?: number } = {},
+  signal?: AbortSignal,
+): Promise<{
+  items: AdminSupportLocationSummary[];
+  page: number;
+  pageSize: number;
+  total: number;
+  totalPages: number;
+}> {
+  const search = new URLSearchParams();
+  if (params.q?.trim()) search.set("q", params.q.trim());
+  if (params.page != null) search.set("page", String(params.page));
+  if (params.pageSize != null) search.set("pageSize", String(params.pageSize));
+  const qs = search.toString();
+  return apiRequest(`/admin/support/locations${qs ? `?${qs}` : ""}`, {
     method: "GET",
     auth: true,
     signal,

@@ -8,7 +8,8 @@ export type Cook = {
   blurb: string;
   offerLabel: string;
   offer: CookOffer;
-  fromPrice: number;
+  /** null when the kitchen has no published starting price */
+  fromPrice: number | null;
   pickupLabel: string;
   photo: string;
   hasMenu: boolean;

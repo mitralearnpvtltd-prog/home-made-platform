@@ -29,6 +29,18 @@ export class OrdersController {
     return this.ordersService.listOrders(request.authUser!.id);
   }
 
+  /** Live partner GPS for the customer's own order (active session + fresh fix only). */
+  @Get(':orderId/delivery-location')
+  getDeliveryLocation(
+    @Req() request: AuthedRequest,
+    @Param('orderId', ParseUUIDPipe) orderId: string,
+  ) {
+    return this.ordersService.getDeliveryLocation(
+      request.authUser!.id,
+      orderId,
+    );
+  }
+
   @Get(':orderId')
   getOrder(
     @Req() request: AuthedRequest,

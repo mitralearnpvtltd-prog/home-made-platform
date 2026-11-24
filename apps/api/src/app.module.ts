@@ -4,6 +4,7 @@ import { AdminModule } from './admin/admin.module';
 import { ApplicationsModule } from './applications/applications.module';
 import { AuthModule } from './auth/auth.module';
 import { CartModule } from './cart/cart.module';
+import { DeliveryModule } from './delivery/delivery.module';
 import configuration from './config/configuration';
 import { validateEnv } from './config/env.validation';
 import {
@@ -46,6 +47,7 @@ loadApiEnvFile({ override: true });
     PaymentsModule,
     ApplicationsModule,
     AdminModule,
+    DeliveryModule,
   ],
 })
 export class AppModule {}

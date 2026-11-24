@@ -191,8 +191,11 @@ export class AuthService {
           email,
           avatar_url: null,
         });
+        // Fail closed: an account without the customer role cannot appear in
+        // admin Customers / dashboard registeredCustomers.
+        await this.assignCustomerRole(created.user.id);
       } catch (error) {
-        // Avoid orphaned auth.users when profiles grants/RLS are not applied yet.
+        // Avoid orphaned auth.users when profile or role assignment fails.
         await this.admin.auth.admin.deleteUser(created.user.id);
         throw error;
       }
@@ -201,42 +204,11 @@ export class AuthService {
       return { profile: this.toProfileDto(profile), session };
     }
 
-    // Fallback when service role is not configured: public signUp (needs Confirm email OFF).
-    const { data: signedUp, error: signUpError } = await anon.auth.signUp({
-      email,
-      password,
-      options: {
-        data: {
-          full_name: fullName,
-          phone: phoneE164,
-        },
-      },
-    });
-
-    if (signUpError || !signedUp.user) {
-      throw this.mapAuthWriteError(
-        signUpError?.message ?? 'Unable to create account',
-      );
-    }
-
-    if (!signedUp.session) {
-      throw new ServiceUnavailableException(
-        'Account was created in Supabase Auth, but no session was returned (email confirmation is likely enabled). Set SUPABASE_SERVICE_ROLE_KEY on the API, or disable Confirm email in Supabase Auth settings.',
-      );
-    }
-
-    const profile = await this.upsertOwnProfile(signedUp.session.access_token, {
-      id: signedUp.user.id,
-      full_name: fullName,
-      phone: phoneE164,
-      email,
-      avatar_url: null,
-    });
-
-    return {
-      profile: this.toProfileDto(profile),
-      session: this.toSessionDto(signedUp.session),
-    };
+    // Customer registration requires service-role so user_roles can be written.
+    // Do not create Auth users that silently omit the customer role.
+    throw new ServiceUnavailableException(
+      'Customer registration requires SUPABASE_SERVICE_ROLE_KEY so the customer role can be assigned.',
+    );
   }
 
   async login(dto: LoginDto): Promise<AuthResponseDto> {
@@ -671,6 +643,63 @@ export class AuthService {
     }
 
     return null;
+  }
+
+  /**
+   * Idempotent customer role assignment for new registrations only.
+   * Never removes or overwrites admin / cook / delivery_partner roles.
+   */
+  private async assignCustomerRole(profileId: string): Promise<void> {
+    if (!this.admin) {
+      throw new ServiceUnavailableException(
+        'Customer registration requires SUPABASE_SERVICE_ROLE_KEY so the customer role can be assigned.',
+      );
+    }
+
+    const { data: role, error: roleError } = await this.admin
+      .from('roles')
+      .select('id')
+      .eq('code', 'customer')
+      .maybeSingle();
+
+    if (roleError) {
+      this.logger.error(
+        `Customer role lookup failed code=${roleError.code ?? 'unknown'}`,
+      );
+      throw new ServiceUnavailableException(
+        'Customer role catalogue is unavailable. Unable to complete registration.',
+      );
+    }
+    if (!role?.id) {
+      throw new ServiceUnavailableException(
+        'Customer role catalogue is unavailable. Unable to complete registration.',
+      );
+    }
+
+    const { error: assignError } = await this.admin.from('user_roles').upsert(
+      {
+        profile_id: profileId,
+        role_id: role.id,
+      },
+      {
+        onConflict: 'profile_id,role_id',
+        ignoreDuplicates: true,
+      },
+    );
+
+    if (assignError) {
+      this.logger.error(
+        `Customer role assignment failed code=${assignError.code ?? 'unknown'}`,
+      );
+      if (/permission denied/i.test(assignError.message)) {
+        throw new ServiceUnavailableException(
+          'Customer role storage is not ready on the database. Apply migration 20261145000000_customer_role_assignment.sql, then retry.',
+        );
+      }
+      throw new ServiceUnavailableException(
+        'Unable to assign the customer role. Registration was not completed.',
+      );
+    }
   }
 
   private async upsertProfileRow(

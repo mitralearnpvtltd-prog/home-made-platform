@@ -52,6 +52,18 @@ export class HttpExceptionFilter implements ExceptionFilter {
       } else {
         message = exception.message;
       }
+    } else if (this.isMulterFileSizeLimit(exception)) {
+      // Map multer LIMIT_FILE_SIZE to HTTP 400 without leaking internals.
+      const limitedStatus = HttpStatus.BAD_REQUEST;
+      const body: ErrorBody = {
+        statusCode: limitedStatus,
+        error: 'Bad Request',
+        message: 'Image must be 5 MB or smaller.',
+        path: request.url,
+        timestamp: new Date().toISOString(),
+      };
+      response.status(limitedStatus).json(body);
+      return;
     } else if (process.env.NODE_ENV !== 'production') {
       message =
         exception instanceof Error ? exception.message : 'An unexpected error occurred';
@@ -73,5 +85,10 @@ export class HttpExceptionFilter implements ExceptionFilter {
     };
 
     response.status(status).json(body);
+  }
+
+  private isMulterFileSizeLimit(exception: unknown): boolean {
+    if (!exception || typeof exception !== 'object') return false;
+    return (exception as { code?: string }).code === 'LIMIT_FILE_SIZE';
   }
 }

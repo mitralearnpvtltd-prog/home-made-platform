@@ -65,6 +65,23 @@ export type OrderListItemDto = {
   createdAt: string;
 };
 
+/** Customer-facing live GPS snapshot for an owned order. */
+export type OrderDeliveryLocationInactiveDto = {
+  active: false;
+};
+
+export type OrderDeliveryLocationActiveDto = {
+  active: true;
+  latitude: number;
+  longitude: number;
+  recordedAt: string;
+  headingDegrees: number | null;
+};
+
+export type OrderDeliveryLocationDto =
+  | OrderDeliveryLocationInactiveDto
+  | OrderDeliveryLocationActiveDto;
+
 export type OrderRow = {
   id: string;
   order_number: string;
