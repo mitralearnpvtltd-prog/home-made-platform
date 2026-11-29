@@ -31,6 +31,7 @@ import {
 } from './auth.utils';
 import type { LoginDto } from './dto/login.dto';
 import type { RegisterDto } from './dto/register.dto';
+import type { SendAdminOtpDto } from './dto/send-admin-otp.dto';
 import type { SendOtpDto } from './dto/send-otp.dto';
 import type { UpdateProfileDto } from './dto/update-profile.dto';
 import {
@@ -48,13 +49,20 @@ const LOGIN_ONBOARDING_PERMISSIONS = [
   'customer_onboarding.login_logout',
   'customer_onboarding.verify_mobile_otp',
 ] as const;
-const GENERIC_LOGIN_OTP_RESPONSE = {
-  ok: true as const,
-  cooldownSeconds: 60,
-  expiresInSeconds: 300,
-};
+const ADMIN_CONSOLE_ROLE_CODES = ['admin', 'cook', 'delivery_partner'] as const;
 const GENERIC_LOGIN_OTP_FAILURE =
   "That OTP isn't correct. Check the code and try again.";
+const CUSTOMER_OTP_UNAVAILABLE =
+  'Unable to send OTP. Use the verified mobile number registered with your account.';
+const ADMIN_OTP_UNAVAILABLE =
+  'Unable to send OTP. Use the verified mobile number registered with an admin account.';
+
+type OtpSendResponse = {
+  ok: true;
+  cooldownSeconds: number;
+  expiresInSeconds: number;
+  maskedPhone?: string;
+};
 
 @Injectable()
 export class AuthService {
@@ -70,14 +78,11 @@ export class AuthService {
     private readonly customerTerms: CustomerTermsService,
   ) {}
 
-  /**
-   * Issues a hashed OTP challenge and sends it via AquaSMS.
-   * Login purpose never reveals whether the number is registered.
-   */
+  /** Issues a hashed OTP challenge and sends it via AquaSMS. */
   async sendOtp(
     dto: SendOtpDto,
     requestIp?: string | null,
-  ): Promise<{ ok: true; cooldownSeconds: number; expiresInSeconds: number }> {
+  ): Promise<OtpSendResponse> {
     this.assertConfigured();
     const phone10 = normalizeIndianPhone(dto.phone);
     if (phone10.length !== 10) {
@@ -117,6 +122,73 @@ export class AuthService {
       `OTP send completed purpose=register phoneTail=${phone10.slice(-4)} smsDispatched=true`,
     );
     return { ok: true, ...result };
+  }
+
+  async sendAdminOtp(
+    dto: SendAdminOtpDto,
+    requestIp?: string | null,
+  ): Promise<OtpSendResponse & { maskedPhone: string }> {
+    this.assertConfigured();
+    if (!this.admin) {
+      throw new ServiceUnavailableException(
+        'Unable to verify administrator access.',
+      );
+    }
+
+    const phone10 = normalizeIndianPhone(dto.phone);
+    if (phone10.length !== 10) {
+      throw new BadRequestException(
+        'phone must be a 10-digit Indian mobile number',
+      );
+    }
+
+    let requestRateLimitChecked = false;
+    let requestRateLimitRecorded = false;
+    try {
+      this.otpService.enforceRequestRateLimits(phone10, requestIp);
+      requestRateLimitChecked = true;
+      await this.otpService.assertResendAllowed(phone10, 'admin_login');
+
+      const profile = await this.findProfileByPhone(
+        this.admin,
+        toE164India(phone10),
+      );
+      if (!profile?.email) {
+        throw new BadRequestException(ADMIN_OTP_UNAVAILABLE);
+      }
+
+      const registeredPhone10 = await this.getVerifiedRegisteredPhone(
+        profile.id,
+        profile.phone,
+      );
+      if (registeredPhone10 !== phone10) {
+        throw new BadRequestException(ADMIN_OTP_UNAVAILABLE);
+      }
+
+      const roleCode = await this.getAdminOtpRoleCode(profile.id);
+      if (!roleCode) {
+        throw new BadRequestException(ADMIN_OTP_UNAVAILABLE);
+      }
+
+      const result = await this.otpService.issueAndSendOtp({
+        phone: registeredPhone10,
+        purpose: 'admin_login',
+        requestIp,
+      });
+      requestRateLimitRecorded = true;
+      this.logger.log(
+        `OTP send completed purpose=admin_login phoneTail=${registeredPhone10.slice(-4)} smsDispatched=true`,
+      );
+      return {
+        ok: true,
+        ...result,
+        maskedPhone: this.maskRegisteredPhone(registeredPhone10),
+      };
+    } finally {
+      if (requestRateLimitChecked && !requestRateLimitRecorded) {
+        this.otpService.noteRequestRateLimits(phone10, requestIp);
+      }
+    }
   }
 
   async register(dto: RegisterDto): Promise<AuthResponseDto> {
@@ -272,7 +344,7 @@ export class AuthService {
   private async sendLoginOtp(
     phone10: string,
     requestIp?: string | null,
-  ): Promise<{ ok: true; cooldownSeconds: number; expiresInSeconds: number }> {
+  ): Promise<OtpSendResponse> {
     let rateLimitCheckPassed = false;
     let rateLimitRecorded = false;
     try {
@@ -281,27 +353,44 @@ export class AuthService {
       await this.otpService.assertResendAllowed(phone10, 'login');
 
       let profileId: string | null = null;
-      let shouldSend = false;
-      if (this.admin) {
-        const profile = await this.findProfileByPhone(
-          this.admin,
-          toE164India(phone10),
+      let registeredPhone10: string | null = null;
+      if (!this.admin) {
+        throw new ServiceUnavailableException(
+          'Unable to verify the registered mobile number.',
         );
-        if (profile?.email) {
+      }
+
+      const profile = await this.findProfileByPhone(
+        this.admin,
+        toE164India(phone10),
+      );
+      if (profile?.email) {
+        const verifiedPhone = await this.getVerifiedRegisteredPhone(
+          profile.id,
+          profile.phone,
+        );
+        if (verifiedPhone === phone10) {
           profileId = profile.id;
-          shouldSend = true;
-        } else {
-          const authUser = await this.findAuthUserByPhone(phone10);
-          if (authUser?.email) {
-            profileId = authUser.id;
-            shouldSend = true;
-          }
+          registeredPhone10 = verifiedPhone;
+        }
+      } else {
+        const authUser = await this.findAuthUserByPhone(phone10);
+        const authPhone10 = normalizeIndianPhone(authUser?.phone ?? '');
+        if (
+          authUser?.email &&
+          authUser.phone_confirmed_at &&
+          authPhone10 === phone10
+        ) {
+          profileId = authUser.id;
+          registeredPhone10 = authPhone10;
         }
       }
 
+      if (!profileId || !registeredPhone10) {
+        throw new BadRequestException(CUSTOMER_OTP_UNAVAILABLE);
+      }
+
       if (
-        shouldSend &&
-        profileId &&
         this.customerOnboardingPermissions.isAnyEnabled(
           LOGIN_ONBOARDING_PERMISSIONS,
         )
@@ -317,33 +406,26 @@ export class AuthService {
         }
       }
 
-      if (shouldSend) {
-        const result = await this.otpService.issueAndSendOtp({
-          phone: phone10,
-          purpose: 'login',
-          requestIp,
-        });
-        rateLimitRecorded = true;
-        this.logger.log(
-          `OTP send completed purpose=login phoneTail=${phone10.slice(-4)} smsDispatched=true`,
-        );
-        return { ok: true, ...result };
-      }
-
-      this.otpService.noteRequestRateLimits(phone10, requestIp);
+      const result = await this.otpService.issueAndSendOtp({
+        phone: registeredPhone10,
+        purpose: 'login',
+        requestIp,
+      });
       rateLimitRecorded = true;
+      this.logger.log(
+        `OTP send completed purpose=login phoneTail=${registeredPhone10.slice(-4)} smsDispatched=true`,
+      );
+      return {
+        ok: true,
+        ...result,
+        maskedPhone: this.maskRegisteredPhone(registeredPhone10),
+      };
     } catch (error) {
       if (rateLimitCheckPassed && !rateLimitRecorded) {
         this.otpService.noteRequestRateLimits(phone10, requestIp);
       }
-      const status = error instanceof HttpException ? error.getStatus() : 'internal';
-      const errorType = error instanceof Error ? error.name : 'unknown';
-      this.logger.warn(
-        `Login OTP request suppressed to preserve account privacy status=${status} error=${errorType}`,
-      );
+      throw error;
     }
-
-    return GENERIC_LOGIN_OTP_RESPONSE;
   }
 
   async login(dto: LoginDto): Promise<AuthResponseDto> {
@@ -404,6 +486,14 @@ export class AuthService {
       );
     }
 
+    const registeredPhone10 = await this.getVerifiedRegisteredPhone(
+      profile.id,
+      profile.phone,
+    );
+    if (registeredPhone10 !== phone10) {
+      throw new UnauthorizedException(GENERIC_LOGIN_OTP_FAILURE);
+    }
+
     const actorRoleCode = await this.getAdminConsoleRoleCode(profile.id);
     if (
       this.customerOnboardingPermissions.isAnyEnabled(
@@ -451,6 +541,71 @@ export class AuthService {
       if (actorRoleCode) {
         await this.recordAdminLogin(profile.id, actorRoleCode, 'failed', error);
       }
+      throw error;
+    }
+  }
+
+  async loginAdmin(dto: LoginDto): Promise<AuthResponseDto> {
+    try {
+      await this.otpService.consumeOtp({
+        phone: dto.phone,
+        purpose: 'admin_login',
+        otp: dto.otp,
+      });
+    } catch (error) {
+      if (error instanceof UnauthorizedException) {
+        await this.recordRejectedOtpChallenge();
+      }
+      throw error;
+    }
+
+    this.assertConfigured();
+    const anon = this.requireAnon();
+    if (!this.admin) {
+      throw new ServiceUnavailableException(
+        'Unable to verify administrator access.',
+      );
+    }
+
+    const phone10 = normalizeIndianPhone(dto.phone);
+    if (phone10.length !== 10) {
+      throw new BadRequestException(
+        'phone must be a 10-digit Indian mobile number',
+      );
+    }
+
+    const profile = await this.findProfileByPhone(
+      this.admin,
+      toE164India(phone10),
+    );
+    if (!profile?.email) {
+      throw new UnauthorizedException(GENERIC_LOGIN_OTP_FAILURE);
+    }
+
+    const registeredPhone10 = await this.getVerifiedRegisteredPhone(
+      profile.id,
+      profile.phone,
+    );
+    if (registeredPhone10 !== phone10) {
+      throw new UnauthorizedException(GENERIC_LOGIN_OTP_FAILURE);
+    }
+
+    const actorRoleCode = await this.getAdminOtpRoleCode(profile.id);
+    if (!actorRoleCode) {
+      throw new ForbiddenException('Admin-console access required.');
+    }
+
+    const password = this.accountPassword(phone10, profile.email);
+    try {
+      const session = await this.signInWithPassword(
+        anon,
+        profile.email,
+        password,
+      );
+      await this.recordAdminLogin(profile.id, actorRoleCode, 'success');
+      return { profile: this.toProfileDto(profile), session };
+    } catch (error) {
+      await this.recordAdminLogin(profile.id, actorRoleCode, 'failed', error);
       throw error;
     }
   }
@@ -705,6 +860,101 @@ export class AuthService {
     return null;
   }
 
+  private async getAdminOtpRoleCode(
+    profileId: string,
+  ): Promise<'admin' | 'cook' | 'delivery_partner' | null> {
+    if (!this.admin) {
+      throw new ServiceUnavailableException(
+        'Unable to verify administrator access.',
+      );
+    }
+
+    const { data: roleRows, error: roleError } = await this.admin
+      .from('roles')
+      .select('id, code')
+      .in('code', ADMIN_CONSOLE_ROLE_CODES);
+    if (roleError) {
+      this.logger.error(
+        `Admin OTP role catalogue lookup failed code=${roleError.code ?? 'unknown'}`,
+      );
+      throw new ServiceUnavailableException(
+        'Unable to verify administrator access.',
+      );
+    }
+
+    const roles = (roleRows ?? []).flatMap((role) => {
+      const code = ADMIN_CONSOLE_ROLE_CODES.find(
+        (candidate) => candidate === role.code,
+      );
+      return typeof role.id === 'string' && code
+        ? [{ id: role.id, code }]
+        : [];
+    });
+    if (roles.length === 0) return null;
+
+    const { data: assignments, error: assignmentError } = await this.admin
+      .from('user_roles')
+      .select('role_id')
+      .eq('profile_id', profileId)
+      .in(
+        'role_id',
+        roles.map((role) => role.id),
+      );
+    if (assignmentError) {
+      this.logger.error(
+        `Admin OTP role assignment lookup failed code=${assignmentError.code ?? 'unknown'}`,
+      );
+      throw new ServiceUnavailableException(
+        'Unable to verify administrator access.',
+      );
+    }
+
+    const assignedRoleIds = new Set(
+      ((assignments ?? []) as Array<{ role_id: string }>).map(
+        (assignment) => assignment.role_id,
+      ),
+    );
+    return roles.find((role) => assignedRoleIds.has(role.id))?.code ?? null;
+  }
+
+  private async getVerifiedRegisteredPhone(
+    profileId: string,
+    profilePhone: string | null,
+  ): Promise<string | null> {
+    const profilePhone10 = normalizeIndianPhone(profilePhone ?? '');
+    if (profilePhone10.length !== 10) return null;
+    if (!this.admin) {
+      throw new ServiceUnavailableException(
+        'Unable to verify the registered mobile number.',
+      );
+    }
+
+    const { data, error } = await this.admin.auth.admin.getUserById(profileId);
+    if (error) {
+      this.logger.error(
+        `Registered phone verification lookup failed profileId=${profileId.slice(0, 8)} code=${error.code ?? 'unknown'}`,
+      );
+      throw new ServiceUnavailableException(
+        'Unable to verify the registered mobile number.',
+      );
+    }
+
+    const user = data.user;
+    const authPhone10 = normalizeIndianPhone(user?.phone ?? '');
+    if (
+      !user?.phone_confirmed_at ||
+      authPhone10.length !== 10 ||
+      authPhone10 !== profilePhone10
+    ) {
+      return null;
+    }
+    return profilePhone10;
+  }
+
+  private maskRegisteredPhone(phone10: string): string {
+    return `+91 ******${phone10.slice(-4)}`;
+  }
+
   private async recordAdminLogin(
     profileId: string,
     roleCode: 'admin' | 'cook' | 'delivery_partner',
@@ -842,20 +1092,36 @@ export class AuthService {
     );
 
     for (const value of variants) {
-      const { data } = await client
+      const { data, error } = await client
         .from('profiles')
         .select('id, full_name, phone, email, avatar_url')
         .eq('phone', value)
         .maybeSingle();
+      if (error) {
+        this.logger.error(
+          `Profile phone lookup failed code=${error.code ?? 'unknown'}`,
+        );
+        throw new ServiceUnavailableException(
+          'Unable to verify the registered mobile number.',
+        );
+      }
       if (data) return data as ProfileRow;
     }
 
     // Fallback: match last 10 digits when stored formats differ.
-    const { data: rows } = await client
+    const { data: rows, error } = await client
       .from('profiles')
       .select('id, full_name, phone, email, avatar_url')
       .not('phone', 'is', null)
       .limit(500);
+    if (error) {
+      this.logger.error(
+        `Profile phone fallback lookup failed code=${error.code ?? 'unknown'}`,
+      );
+      throw new ServiceUnavailableException(
+        'Unable to verify the registered mobile number.',
+      );
+    }
 
     const match = (rows as ProfileRow[] | null)?.find(
       (row) => normalizeIndianPhone(row.phone ?? '') === phone10,
@@ -863,10 +1129,7 @@ export class AuthService {
     return match ?? null;
   }
 
-  /**
-   * Locates an Auth user by phone when the profiles row is missing.
-   * Used only with the service-role client after JWT/OTP checks.
-   */
+  /** Locates an Auth user by phone when its profiles row is missing. */
   private async findAuthUserByPhone(phone10: string): Promise<User | null> {
     if (!this.admin) {
       return null;

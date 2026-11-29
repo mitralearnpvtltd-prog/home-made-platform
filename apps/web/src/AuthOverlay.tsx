@@ -20,6 +20,10 @@ type AuthScreen = "login" | "register" | "otp" | "register-otp" | "register-succ
 
 const OTP_DIGITS = 4;
 const OTP_RESEND_SECONDS = 60;
+const REGISTRATION_DETAILS_CONFLICT =
+  "Unable to complete registration with the supplied details.";
+const REGISTRATION_DETAILS_CONFLICT_MESSAGE =
+  "This account is already registered. Please log in.";
 
 function formatOtpPhone(phone: string) {
   const digits = phone.replace(/\D/g, "").slice(0, 10);
@@ -43,7 +47,6 @@ export function AuthOverlay({
 }) {
   const [name, setName] = useState(() => sessionStorage.getItem("aahaa.register.name") ?? "");
   const [email, setEmail] = useState(() => sessionStorage.getItem("aahaa.register.email") ?? "");
-  const [termsAccepted, setTermsAccepted] = useState(false);
   const [termsVersion, setTermsVersion] = useState<string | null>(null);
   const [termsVersionError, setTermsVersionError] = useState("");
   const [termsVersionRetry, setTermsVersionRetry] = useState(0);
@@ -52,6 +55,7 @@ export function AuthOverlay({
   const [otp, setOtp] = useState(emptyOtp);
   const [otpError, setOtpError] = useState(false);
   const [otpMessage, setOtpMessage] = useState("");
+  const [otpDestination, setOtpDestination] = useState<string | null>(null);
   const [authBusy, setAuthBusy] = useState(false);
   const [sendBusy, setSendBusy] = useState(false);
   const [sendError, setSendError] = useState("");
@@ -61,6 +65,8 @@ export function AuthOverlay({
   const isRegisterOtp = screen === "register-otp";
   const isRegisterSuccess = screen === "register-success";
   const isRegisterFlow = screen === "register" || isRegisterOtp || isRegisterSuccess;
+  const registrationDetailsConflict =
+    isRegisterOtp && otpMessage === REGISTRATION_DETAILS_CONFLICT;
 
   useEffect(() => {
     const mq = window.matchMedia("(max-width: 767px)");
@@ -133,7 +139,7 @@ export function AuthOverlay({
   const loginOk = phoneOk;
   const emailOk = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim());
   const registerOk =
-    nameOk && phoneOk && emailOk && termsAccepted && termsVersion !== null;
+    nameOk && phoneOk && emailOk && termsVersion !== null;
 
   return (
     <div
@@ -192,10 +198,14 @@ export function AuthOverlay({
               void (async () => {
                 setSendBusy(true);
                 try {
-                  await sendAuthOtp({
+                  const result = await sendAuthOtp({
                     phone: phone.replace(/\D/g, "").slice(0, 10),
                     purpose: "login",
                   });
+                  if (!result.maskedPhone) {
+                    throw new Error("Unable to verify the registered mobile number.");
+                  }
+                  setOtpDestination(result.maskedPhone);
                   navigate(PATHS.otp);
                 } catch (error) {
                   setSendError(
@@ -211,7 +221,7 @@ export function AuthOverlay({
               })();
             }}
           >
-            <PhoneField phone={phone} setPhone={setPhone} autoFocus invalid={loginAttempted && !phoneOk} onChange={() => { setLoginAttempted(false); setSendError(""); }} />
+            <PhoneField phone={phone} setPhone={setPhone} autoFocus invalid={loginAttempted && !phoneOk} onChange={() => { setLoginAttempted(false); setSendError(""); setOtpDestination(null); }} />
             {loginAttempted && !phoneOk ? <p className="lp-register-field-error">Enter a 10-digit mobile number.</p> : null}
             {sendError ? <p className="lp-register-field-error" role="alert">{sendError}</p> : null}
             <p className="lp-login-hint">We&apos;ll send a 4-digit OTP to your mobile number.</p>
@@ -314,27 +324,6 @@ export function AuthOverlay({
             </label>
             {registerAttempted && !emailOk ? <p className="lp-register-field-error">Enter a valid email address.</p> : null}
 
-            <label className="lp-register-terms-consent">
-              <input
-                type="checkbox"
-                required
-                checked={termsAccepted}
-                onChange={(event) => setTermsAccepted(event.target.checked)}
-              />
-              <span>I agree to the Terms and Conditions.</span>
-            </label>
-            <button
-              className="lp-register-terms-link"
-              type="button"
-              onClick={() => navigate(PATHS.terms)}
-            >
-              Read the Terms and Conditions
-            </button>
-            {registerAttempted && !termsAccepted ? (
-              <p className="lp-register-field-error" role="alert">
-                You must accept the Terms and Conditions to create an account.
-              </p>
-            ) : null}
             {termsVersionError ? (
               <p className="lp-register-field-error" role="alert">
                 Unable to verify the current Terms and Conditions.{" "}
@@ -359,14 +348,7 @@ export function AuthOverlay({
               <span className="lp-register-desktop-cta">{sendBusy ? "Sending OTP…" : "Send OTP"}</span>
               <span className="lp-register-mobile-cta">{sendBusy ? "Sending…" : "Continue"}</span>
             </button>
-            <p className="lp-login-legal lp-register-legal">
-              Please review our{" "}
-              <button type="button" onClick={() => navigate(PATHS.privacy)}>
-                <span className="lp-register-desktop-only">Privacy policy</span>
-                <span className="lp-register-mobile-only">Privacy Policy</span>
-              </button>
-              .
-            </p>
+            <LegalLinks className="lp-login-legal lp-register-legal" />
           </form>
         ) : null}
 
@@ -476,7 +458,11 @@ export function AuthOverlay({
             <p className="lp-otp-lead">
               Enter the 4-digit OTP sent by SMS to
               <br />
-              <strong>{formatOtpPhone(phone)}</strong>
+              <strong>
+                {isRegisterOtp
+                  ? formatOtpPhone(phone)
+                  : otpDestination ?? "your verified mobile number"}
+              </strong>
             </p>
             <button className="lp-otp-change" type="button" onClick={() => navigate(isRegisterOtp ? PATHS.register : PATHS.login)}>
               Change mobile number
@@ -544,7 +530,21 @@ export function AuthOverlay({
                 />
               ))}
             </div>
-            {otpError ? <p className="lp-otp-error">{otpMessage || "That OTP isn’t correct. Check the code and try again."}</p> : null}
+            {otpError ? (
+              <p className="lp-otp-error">
+                {registrationDetailsConflict
+                  ? REGISTRATION_DETAILS_CONFLICT_MESSAGE
+                  : otpMessage || "That OTP isn’t correct. Check the code and try again."}
+              </p>
+            ) : null}
+            {registrationDetailsConflict ? (
+              <p className="lp-login-signup">
+                Already have an account?{" "}
+                <button type="button" onClick={() => navigate(PATHS.login)}>
+                  Log in
+                </button>
+              </p>
+            ) : null}
             <button className="lp-login-otp" type="submit" disabled={authBusy}>
               {authBusy
                 ? isRegisterOtp
@@ -580,10 +580,16 @@ export function AuthOverlay({
                             email: email.trim(),
                           });
                         } else {
-                          await sendAuthOtp({
+                          const result = await sendAuthOtp({
                             phone: phone10,
                             purpose: "login",
                           });
+                          if (!result.maskedPhone) {
+                            throw new Error(
+                              "Unable to verify the registered mobile number.",
+                            );
+                          }
+                          setOtpDestination(result.maskedPhone);
                         }
                         setOtp(emptyOtp());
                         setOtpSeconds(OTP_RESEND_SECONDS);
@@ -744,9 +750,9 @@ function PhoneField({
   );
 }
 
-function LegalLinks() {
+function LegalLinks({ className = "lp-login-legal" }: { className?: string }) {
   return (
-    <p className="lp-login-legal">
+    <p className={className}>
       By continuing, you agree to our
       <br />
       <button type="button" onClick={() => navigate(PATHS.terms)}>

@@ -17,6 +17,7 @@ import {
 import { AuthService } from './auth.service';
 import { LoginDto } from './dto/login.dto';
 import { RegisterDto } from './dto/register.dto';
+import { SendAdminOtpDto } from './dto/send-admin-otp.dto';
 import { SendOtpDto } from './dto/send-otp.dto';
 import { UpdateProfileDto } from './dto/update-profile.dto';
 import { CustomerAccountActionDto } from './dto/customer-account-action.dto';
@@ -27,6 +28,17 @@ const CUSTOMER_ACCOUNT_PERMISSION = {
   requireCustomerRole: true,
   requireRolloutEnabled: true,
 } as const;
+
+function getRequestIp(request: Request): string | null {
+  const forwarded = request.headers['x-forwarded-for'];
+  const forwardedIp =
+    typeof forwarded === 'string'
+      ? forwarded.split(',')[0]?.trim()
+      : Array.isArray(forwarded)
+        ? forwarded[0]
+        : undefined;
+  return forwardedIp || request.ip || request.socket.remoteAddress || null;
+}
 
 @Controller('auth')
 export class AuthController {
@@ -40,21 +52,20 @@ export class AuthController {
 
   @Post('otp/send')
   sendOtp(@Body() body: SendOtpDto, @Req() request: Request) {
-    // Never trust a client-supplied IP for rate limiting.
-    const forwarded = request.headers['x-forwarded-for'];
-    const forwardedIp =
-      typeof forwarded === 'string'
-        ? forwarded.split(',')[0]?.trim()
-        : Array.isArray(forwarded)
-          ? forwarded[0]
-          : undefined;
-    const requestIp =
-      forwardedIp || request.ip || request.socket.remoteAddress || null;
     const phoneTail = String(body.phone ?? '').replace(/\D/g, '').slice(-4);
     this.logger.log(
       `POST /auth/otp/send hit purpose=${body.purpose ?? 'unknown'} phoneTail=${phoneTail || 'n/a'}`,
     );
-    return this.authService.sendOtp(body, requestIp);
+    return this.authService.sendOtp(body, getRequestIp(request));
+  }
+
+  @Post('admin/otp/send')
+  sendAdminOtp(@Body() body: SendAdminOtpDto, @Req() request: Request) {
+    const phoneTail = String(body.phone ?? '').replace(/\D/g, '').slice(-4);
+    this.logger.log(
+      `POST /auth/admin/otp/send hit phoneTail=${phoneTail || 'n/a'}`,
+    );
+    return this.authService.sendAdminOtp(body, getRequestIp(request));
   }
 
   @Post('register')
@@ -70,6 +81,11 @@ export class AuthController {
   @Post('login')
   login(@Body() body: LoginDto) {
     return this.authService.login(body);
+  }
+
+  @Post('admin/login')
+  loginAdmin(@Body() body: LoginDto) {
+    return this.authService.loginAdmin(body);
   }
 
   @Get('me')

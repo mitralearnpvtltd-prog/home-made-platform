@@ -31,13 +31,6 @@ export type AppConfig = {
     endpoint: string;
     configured: boolean;
   };
-  /**
-   * Local-only fixed OTP target phone (10 digits). Ignored in production even if set.
-   * See DEV_ADMIN_OTP_PHONE in .env.example.
-   */
-  devAdminOtp: {
-    phone10: string;
-  };
 };
 
 export const DEFAULT_CUSTOMER_TERMS_VERSION = 'customer_terms_v1';
@@ -118,17 +111,6 @@ export default (): AppConfig => {
         messageTemplate,
         endpoint,
         configured,
-      };
-    })(),
-    devAdminOtp: (() => {
-      const raw = (process.env.DEV_ADMIN_OTP_PHONE ?? '').trim();
-      const digits = raw.replace(/\D/g, '');
-      const phone10 =
-        digits.length === 12 && digits.startsWith('91')
-          ? digits.slice(2)
-          : digits.slice(-10);
-      return {
-        phone10: phone10.length === 10 ? phone10 : '',
       };
     })(),
   };

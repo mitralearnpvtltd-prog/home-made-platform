@@ -8,7 +8,6 @@ import {
   ServiceUnavailableException,
   UnauthorizedException,
 } from '@nestjs/common';
-import { ConfigService } from '@nestjs/config';
 
 import { createHash, randomInt, timingSafeEqual } from 'node:crypto';
 import type { SupabaseClient } from '@supabase/supabase-js';
@@ -19,7 +18,6 @@ import {
 } from '../supabase/supabase.constants';
 import type { SupabaseRuntimeConfig } from '../supabase/supabase.types';
 import {
-  DEV_ADMIN_FIXED_OTP,
   OTP_LENGTH,
   OTP_MAX_ATTEMPTS,
   OTP_RATE_LIMIT_MAX_PER_IP,
@@ -57,7 +55,6 @@ export class OtpService {
     @Inject(SUPABASE_CONFIG) private readonly config: SupabaseRuntimeConfig,
     @Inject(SUPABASE_ADMIN_CLIENT) private readonly admin: SupabaseClient | null,
     private readonly aquaSms: AquaSmsService,
-    private readonly configService: ConfigService,
   ) {}
 
 
@@ -78,8 +75,6 @@ export class OtpService {
     phone: string;
     purpose: OtpPurpose;
     requestIp?: string | null;
-    /** When false, skip SMS but still create a challenge (tests only). */
-    deliverSms?: boolean;
   }): Promise<{ cooldownSeconds: number; expiresInSeconds: number }> {
     const phone10 = this.requirePhone10(input.phone);
     const phoneE164 = toE164India(phone10);
@@ -88,44 +83,32 @@ export class OtpService {
     const admin = this.requireAdmin();
     await this.invalidateActiveChallenges(admin, phone10, input.purpose);
 
-    let otp = this.generateOtp();
-    let skipSms = input.deliverSms === false;
-    if (
-      input.purpose === 'login' &&
-      this.isDevAdminFixedOtpEnabled() &&
-      this.isConfiguredDevAdminPhone(phone10)
-    ) {
-      const hasAdminRole = await this.profileHasAdminRole(phone10);
-      if (hasAdminRole) {
-        otp = DEV_ADMIN_FIXED_OTP;
-        skipSms = true;
-        this.logger.log(
-          'Dev admin fixed OTP challenge created; AquaSMS skipped for configured admin account',
-        );
-      }
-    }
-
+    const otp = this.generateOtp();
     const otpHash = this.hashOtp({ otp, phone10, purpose: input.purpose });
     const expiresAt = new Date(Date.now() + OTP_TTL_MS).toISOString();
 
-    const { error: insertError } = await admin.from('auth_otp_challenges').insert({
-      phone_e164: phoneE164,
-      phone10,
-      purpose: input.purpose,
-      otp_hash: otpHash,
-      expires_at: expiresAt,
-      attempt_count: 0,
-      max_attempts: OTP_MAX_ATTEMPTS,
-      request_ip: input.requestIp?.slice(0, 64) ?? null,
-    });
+    const { data: challenge, error: insertError } = await admin
+      .from('auth_otp_challenges')
+      .insert({
+        phone_e164: phoneE164,
+        phone10,
+        purpose: input.purpose,
+        otp_hash: otpHash,
+        expires_at: expiresAt,
+        attempt_count: 0,
+        max_attempts: OTP_MAX_ATTEMPTS,
+        request_ip: input.requestIp?.slice(0, 64) ?? null,
+      })
+      .select('id')
+      .single();
 
-    if (insertError) {
+    if (insertError || typeof challenge?.id !== 'string') {
       throw new ServiceUnavailableException(
-        `Unable to create OTP challenge. Apply migration 20261129000000_auth_otp_challenges.sql if needed. (${insertError.message})`,
+        `Unable to create OTP challenge. Apply migration 20261129000000_auth_otp_challenges.sql if needed.${insertError ? ` (${insertError.message})` : ''}`,
       );
     }
 
-    if (!skipSms) {
+    try {
       const message = this.aquaSms.renderOtpMessage(otp);
       const smsResult = await this.aquaSms.sendTransactionalSms({
         phone10,
@@ -134,6 +117,26 @@ export class OtpService {
       this.logger.log(
         `OTP SMS submitted purpose=${input.purpose} phoneTail=${phone10.slice(-4)} msgid=${smsResult.messageId ?? 'missing'} submissionOnly=true`,
       );
+    } catch (error) {
+      try {
+        const { error: invalidationError } = await admin
+          .from('auth_otp_challenges')
+          .update({
+            invalidated_at: new Date().toISOString(),
+            updated_at: new Date().toISOString(),
+          })
+          .eq('id', challenge.id);
+        if (invalidationError) {
+          this.logger.error(
+            `OTP challenge invalidation after SMS failure failed code=${invalidationError.code ?? 'unknown'}`,
+          );
+        }
+      } catch (invalidationError) {
+        this.logger.error(
+          `OTP challenge invalidation after SMS failure threw error=${invalidationError instanceof Error ? invalidationError.name : 'unknown'}`,
+        );
+      }
+      throw error;
     }
 
     this.noteRequestRateLimits(phone10, input.requestIp);
@@ -219,17 +222,6 @@ export class OtpService {
       throw new UnauthorizedException(
         "That OTP isn't correct. Check the code and try again.",
       );
-    }
-
-    // Extra gate for the local fixed OTP: require the live admin role even if the
-    // challenge hash matched (role may have been revoked after issue).
-    if (this.isDevAdminFixedOtpAttempt(phone10, otp, input.purpose)) {
-      const hasAdminRole = await this.profileHasAdminRole(phone10);
-      if (!hasAdminRole) {
-        throw new UnauthorizedException(
-          "That OTP isn't correct. Check the code and try again.",
-        );
-      }
     }
 
     const { data: consumed, error } = await admin
@@ -341,116 +333,6 @@ export class OtpService {
       );
     }
     return this.admin;
-  }
-
-  /** Hard-disabled in production even if DEV_ADMIN_OTP_PHONE is set. */
-  isDevAdminFixedOtpEnabled(): boolean {
-    if (this.isProductionRuntime()) {
-      return false;
-    }
-    const nodeEnv = (
-      this.configService.get<string>('nodeEnv') ??
-      process.env.NODE_ENV ??
-      'development'
-    ).toLowerCase();
-    if (nodeEnv !== 'development' && nodeEnv !== 'test') {
-      return false;
-    }
-    return this.getConfiguredDevAdminPhone10().length === 10;
-  }
-
-  private isProductionRuntime(): boolean {
-    const fromProcess = (process.env.NODE_ENV ?? '').toLowerCase();
-    const fromConfig = (
-      this.configService.get<string>('nodeEnv') ?? ''
-    ).toLowerCase();
-    return fromProcess === 'production' || fromConfig === 'production';
-  }
-
-  private getConfiguredDevAdminPhone10(): string {
-    const configured =
-      this.configService.get<string>('devAdminOtp.phone10')?.trim() ?? '';
-    return normalizeIndianPhone(configured);
-  }
-
-  private isConfiguredDevAdminPhone(phone10: string): boolean {
-    const configured = this.getConfiguredDevAdminPhone10();
-    return configured.length === 10 && configured === phone10;
-  }
-
-  private isDevAdminFixedOtpAttempt(
-    phone10: string,
-    otp: string,
-    purpose: OtpPurpose,
-  ): boolean {
-    return (
-      purpose === 'login' &&
-      otp === DEV_ADMIN_FIXED_OTP &&
-      this.isDevAdminFixedOtpEnabled() &&
-      this.isConfiguredDevAdminPhone(phone10)
-    );
-  }
-
-  private async profileHasAdminRole(phone10: string): Promise<boolean> {
-    const client = this.requireAdmin();
-    const e164 = toE164India(phone10);
-    const variants = Array.from(
-      new Set([phone10, e164, `91${phone10}`].filter(Boolean)),
-    );
-
-    let profileId: string | null = null;
-    for (const value of variants) {
-      const { data, error } = await client
-        .from('profiles')
-        .select('id')
-        .eq('phone', value)
-        .maybeSingle();
-      if (error) {
-        throw new ServiceUnavailableException(
-          'Unable to verify administrator account for development OTP.',
-        );
-      }
-      if (data?.id) {
-        profileId = String(data.id);
-        break;
-      }
-    }
-    if (!profileId) {
-      return false;
-    }
-
-    const { data: role, error: roleError } = await client
-      .from('roles')
-      .select('id')
-      .eq('code', 'admin')
-      .maybeSingle();
-    if (roleError) {
-      this.logger.error(
-        `Dev-admin role catalogue lookup failed code=${roleError.code ?? 'unknown'}`,
-      );
-      throw new ServiceUnavailableException(
-        'Unable to verify administrator role for development OTP.',
-      );
-    }
-    if (!role?.id) {
-      return false;
-    }
-
-    const { data: assignment, error: assignError } = await client
-      .from('user_roles')
-      .select('profile_id')
-      .eq('profile_id', profileId)
-      .eq('role_id', role.id)
-      .maybeSingle();
-    if (assignError) {
-      this.logger.error(
-        `Dev-admin user_roles lookup failed code=${assignError.code ?? 'unknown'}`,
-      );
-      throw new ServiceUnavailableException(
-        'Unable to verify administrator role for development OTP.',
-      );
-    }
-    return Boolean(assignment);
   }
 
   private async invalidateActiveChallenges(

@@ -1,4 +1,9 @@
-import { Logger, UnauthorizedException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ForbiddenException,
+  Logger,
+  UnauthorizedException,
+} from '@nestjs/common';
 import { AuthService } from './auth.service';
 import { CustomerOnboardingPermissionService } from './customer-onboarding-permission.service';
 
@@ -8,6 +13,8 @@ type LoginOptions = {
   roleCode?: 'admin' | 'cook' | 'delivery_partner' | 'customer';
   otpError?: Error;
   auditError?: Error;
+  phoneConfirmed?: boolean;
+  authPhone?: string | null;
   rolloutCodes?: string[];
   grantedPermissionCodes?: string[];
   profileMissing?: boolean;
@@ -53,19 +60,45 @@ function createLoginMocks(options: LoginOptions = {}) {
       });
   const updateUser = jest.fn();
   const updateUserById = jest.fn();
-  const userRolesQuery = {
-    select: jest.fn().mockReturnThis(),
-    eq: jest.fn().mockResolvedValue({
+  let userRoleSelection = '';
+  const userRolesQuery: {
+    select: jest.Mock;
+    eq: jest.Mock;
+    in: jest.Mock;
+  } = {
+    select: jest.fn((selection: string) => {
+      userRoleSelection = selection;
+      return userRolesQuery;
+    }),
+    eq: jest.fn(() => {
+      if (userRoleSelection === 'roles(code)') {
+        return Promise.resolve({
+          data:
+            options.roleCode && options.roleCode !== 'customer'
+              ? [{ roles: { code: options.roleCode } }]
+              : [],
+          error: null,
+        });
+      }
+      return userRolesQuery;
+    }),
+    in: jest.fn(async () => ({
       data:
         options.roleCode && options.roleCode !== 'customer'
-          ? [{ roles: { code: options.roleCode } }]
+          ? [{ role_id: `${options.roleCode}-role-id` }]
           : [],
       error: null,
-    }),
+    })),
   };
   const customerRoleQuery = {
     select: jest.fn().mockReturnThis(),
     eq: jest.fn().mockReturnThis(),
+    in: jest.fn(async (_column: string, codes: string[]) => ({
+      data: codes
+        .filter((code) => ['admin', 'cook', 'delivery_partner'].includes(code))
+        .map((code) => ({ id: `${code}-role-id`, code })),
+      error: null,
+    })),
     maybeSingle: jest
       .fn()
       .mockResolvedValue({ data: { id: 'customer-role-id' }, error: null }),
@@ -91,11 +124,24 @@ function createLoginMocks(options: LoginOptions = {}) {
       return profileQuery;
     }),
     auth: {
-      admin: { updateUserById },
-      listUsers: jest.fn().mockResolvedValue({
-        data: { users: [] },
-        error: null,
-      }),
+      admin: {
+        updateUserById,
+        getUserById: jest.fn().mockResolvedValue({
+          data: {
+            user: {
+              id: profile.id,
+              phone: options.authPhone ?? profile.phone,
+              phone_confirmed_at:
+                options.phoneConfirmed === false ? null : '2026-01-01T00:00:00Z',
+            },
+          },
+          error: null,
+        }),
+        listUsers: jest.fn().mockResolvedValue({
+          data: { users: [] },
+          error: null,
+        }),
+      },
     },
   };
   const anon = {
@@ -252,7 +298,7 @@ describe('AuthService.login', () => {
     expect(mock.signInWithPassword).toHaveBeenCalledTimes(1);
   });
 
-  it('returns the same response for unknown accounts and Customers lacking enabled login grants', async () => {
+  it('rejects unknown customer accounts and Customers lacking enabled login grants', async () => {
     const rolloutCodes = [
       'customer_onboarding.login_logout',
       'customer_onboarding.verify_mobile_otp',
@@ -268,17 +314,23 @@ describe('AuthService.login', () => {
         phone: credentials.phone,
         purpose: 'login',
       }),
-    ).resolves.toEqual(
-      await customerWithoutGrant.service.sendOtp({
+    ).rejects.toMatchObject({
+      constructor: BadRequestException,
+    });
+    await expect(
+      customerWithoutGrant.service.sendOtp({
         phone: credentials.phone,
         purpose: 'login',
       }),
-    );
+    ).rejects.toMatchObject({
+      constructor: ForbiddenException,
+      response: { message: 'Customer onboarding is unavailable.' },
+    });
     expect(unknownAccount.otpService.issueAndSendOtp).not.toHaveBeenCalled();
     expect(customerWithoutGrant.otpService.issueAndSendOtp).not.toHaveBeenCalled();
   });
 
-  it('issues login-purpose OTP only after the enabled Customer role grants pass', async () => {
+  it('issues a customer login OTP to the verified registered phone and masks the destination', async () => {
     const mock = createLoginMocks({
       rolloutCodes: [
         'customer_onboarding.login_logout',
@@ -299,12 +351,107 @@ describe('AuthService.login', () => {
       ok: true,
       cooldownSeconds: 60,
       expiresInSeconds: 300,
+      maskedPhone: '+91 ******3210',
     });
     expect(mock.otpService.issueAndSendOtp).toHaveBeenCalledWith({
       phone: credentials.phone,
       purpose: 'login',
       requestIp: undefined,
     });
+  });
+
+  it('rejects customer OTP requests when the registered phone is unverified', async () => {
+    const mock = createLoginMocks({ phoneConfirmed: false });
+
+    await expect(
+      mock.service.sendOtp({
+        phone: credentials.phone,
+        purpose: 'login',
+      }),
+    ).rejects.toMatchObject({
+      constructor: BadRequestException,
+      response: expect.objectContaining({
+        message: expect.stringContaining('verified mobile number'),
+      }),
+    });
+    expect(mock.otpService.issueAndSendOtp).not.toHaveBeenCalled();
+  });
+
+  it('does not send customer OTP to a phone that differs from the verified Auth phone', async () => {
+    const mock = createLoginMocks({ authPhone: '+919876543211' });
+
+    await expect(
+      mock.service.sendOtp({
+        phone: credentials.phone,
+        purpose: 'login',
+      }),
+    ).rejects.toMatchObject({
+      constructor: BadRequestException,
+    });
+    expect(mock.otpService.issueAndSendOtp).not.toHaveBeenCalled();
+  });
+
+  it('sends admin OTPs only to verified admin phones and masks the destination', async () => {
+    const mock = createLoginMocks({ roleCode: 'admin' });
+
+    await expect(
+      mock.service.sendAdminOtp({ phone: credentials.phone }),
+    ).resolves.toEqual({
+      ok: true,
+      cooldownSeconds: 60,
+      expiresInSeconds: 300,
+      maskedPhone: '+91 ******3210',
+    });
+    expect(mock.otpService.issueAndSendOtp).toHaveBeenCalledWith({
+      phone: credentials.phone,
+      purpose: 'admin_login',
+      requestIp: undefined,
+    });
+  });
+
+  it('does not send admin OTPs to unverified phones or non-admin accounts', async () => {
+    const unverified = createLoginMocks({
+      roleCode: 'admin',
+      phoneConfirmed: false,
+    });
+    const customer = createLoginMocks({ roleCode: 'customer' });
+
+    await expect(
+      unverified.service.sendAdminOtp({ phone: credentials.phone }),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    await expect(
+      customer.service.sendAdminOtp({ phone: credentials.phone }),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    expect(unverified.otpService.issueAndSendOtp).not.toHaveBeenCalled();
+    expect(customer.otpService.issueAndSendOtp).not.toHaveBeenCalled();
+  });
+
+  it('requires an admin OTP and an Admin Console role before returning an admin session', async () => {
+    const admin = createLoginMocks({ roleCode: 'admin' });
+    await expect(admin.service.loginAdmin(credentials)).resolves.toMatchObject({
+      profile: { id: admin.profile.id },
+    });
+    expect(admin.otpService.consumeOtp).toHaveBeenCalledWith({
+      phone: credentials.phone,
+      purpose: 'admin_login',
+      otp: credentials.otp,
+    });
+
+    const customer = createLoginMocks({ roleCode: 'customer' });
+    await expect(customer.service.loginAdmin(credentials)).rejects.toBeInstanceOf(
+      ForbiddenException,
+    );
+    expect(customer.signInWithPassword).not.toHaveBeenCalled();
+  });
+
+  it('does not grant an admin session when OTP verification fails', async () => {
+    const otpError = new UnauthorizedException(
+      "That OTP isn't correct. Check the code and try again.",
+    );
+    const mock = createLoginMocks({ roleCode: 'admin', otpError });
+
+    await expect(mock.service.loginAdmin(credentials)).rejects.toBe(otpError);
+    expect(mock.signInWithPassword).not.toHaveBeenCalled();
   });
 
   it('rejects a Customer without configured login grants using a generic OTP error', async () => {

@@ -297,6 +297,7 @@ export type SendOtpResponse = {
   ok: true;
   cooldownSeconds: number;
   expiresInSeconds: number;
+  maskedPhone?: string;
 };
 
 export function sendAuthOtp(body: {
@@ -306,6 +307,15 @@ export function sendAuthOtp(body: {
   email?: string;
 }): Promise<SendOtpResponse> {
   return apiRequest<SendOtpResponse>("/auth/otp/send", {
+    method: "POST",
+    body,
+  });
+}
+
+export function sendAdminAuthOtp(body: {
+  phone: string;
+}): Promise<SendOtpResponse & { maskedPhone: string }> {
+  return apiRequest<SendOtpResponse & { maskedPhone: string }>("/auth/admin/otp/send", {
     method: "POST",
     body,
   });
@@ -334,6 +344,16 @@ export function loginAccount(body: {
   otp: string;
 }): Promise<AuthResponse> {
   return apiRequest<AuthResponse>("/auth/login", {
+    method: "POST",
+    body,
+  });
+}
+
+export function loginAdminAccount(body: {
+  phone: string;
+  otp: string;
+}): Promise<AuthResponse> {
+  return apiRequest<AuthResponse>("/auth/admin/login", {
     method: "POST",
     body,
   });

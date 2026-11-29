@@ -120,13 +120,6 @@ class EnvironmentVariables {
   @IsString()
   OTP_HASH_PEPPER?: string;
 
-  /**
-   * Local development only. 10-digit Indian mobile for the fixed admin OTP (1234).
-   * Ignored when NODE_ENV=production.
-   */
-  @IsOptional()
-  @IsString()
-  DEV_ADMIN_OTP_PHONE?: string;
 }
 
 export function validateEnv(config: Record<string, unknown>) {

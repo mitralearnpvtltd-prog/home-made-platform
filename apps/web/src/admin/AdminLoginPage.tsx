@@ -1,5 +1,10 @@
 import { useEffect, useRef, useState } from "react";
-import { ApiError, getAdminSession, loginAccount, sendAuthOtp } from "../lib/api";
+import {
+  ApiError,
+  getAdminSession,
+  loginAdminAccount,
+  sendAdminAuthOtp,
+} from "../lib/api";
 import {
   clearAuthSession,
   getAccessToken,
@@ -16,13 +21,6 @@ function emptyOtp(): string[] {
   return Array.from({ length: OTP_DIGITS }, () => "");
 }
 
-function formatOtpPhone(phone: string) {
-  const digits = phone.replace(/\D/g, "").slice(0, 10);
-  if (digits.length === 10) return `+91 ${digits.slice(0, 5)} ${digits.slice(5)}`;
-  if (digits.length) return `+91 ${digits}`;
-  return "+91";
-}
-
 export function AdminLoginPage() {
   const [step, setStep] = useState<Step>("phone");
   const [phone, setPhone] = useState("");
@@ -33,6 +31,7 @@ export function AdminLoginPage() {
   const [sendError, setSendError] = useState("");
   const [otpError, setOtpError] = useState(false);
   const [otpMessage, setOtpMessage] = useState("");
+  const [otpDestination, setOtpDestination] = useState("");
   const [accessDenied, setAccessDenied] = useState(false);
   const [sessionChecking, setSessionChecking] = useState(() => Boolean(getAccessToken()));
   const [otpSeconds, setOtpSeconds] = useState(OTP_RESEND_SECONDS);
@@ -84,10 +83,10 @@ export function AdminLoginPage() {
 
     setSendBusy(true);
     try {
-      await sendAuthOtp({
+      const result = await sendAdminAuthOtp({
         phone: phone.replace(/\D/g, "").slice(0, 10),
-        purpose: "login",
       });
+      setOtpDestination(result.maskedPhone);
       setOtp(emptyOtp());
       setOtpError(false);
       setOtpMessage("");
@@ -129,7 +128,7 @@ export function AdminLoginPage() {
     setAccessDenied(false);
 
     try {
-      const result = await loginAccount({
+      const result = await loginAdminAccount({
         phone: phone.replace(/\D/g, "").slice(0, 10),
         otp: code,
       });
@@ -258,7 +257,7 @@ export function AdminLoginPage() {
             }}
           >
             <p className="ad-login__otp-lead">
-              Enter the 4-digit OTP sent to <strong>{formatOtpPhone(phone)}</strong>
+              Enter the 4-digit OTP sent to <strong>{otpDestination}</strong>
             </p>
             <button
               className="ad-login__link-btn"
@@ -268,6 +267,7 @@ export function AdminLoginPage() {
                 setOtp(emptyOtp());
                 setOtpError(false);
                 setOtpMessage("");
+                setOtpDestination("");
               }}
             >
               Change mobile number
@@ -363,10 +363,10 @@ export function AdminLoginPage() {
                       setOtpError(false);
                       setOtpMessage("");
                       try {
-                        await sendAuthOtp({
+                        const result = await sendAdminAuthOtp({
                           phone: phone.replace(/\D/g, "").slice(0, 10),
-                          purpose: "login",
                         });
+                        setOtpDestination(result.maskedPhone);
                         setOtp(emptyOtp());
                         setOtpSeconds(OTP_RESEND_SECONDS);
                         otpRefs.current[0]?.focus();
