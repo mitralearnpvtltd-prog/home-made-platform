@@ -272,7 +272,11 @@ describe('PaymentsService payment confirmation entry points', () => {
           orderAmount: 118,
           orderCurrency: 'INR',
         })),
-        fetchLatestPaymentId: jest.fn(async () => 'payment-1'),
+        fetchLatestPaymentDetails: jest.fn(async () => ({
+          paymentId: 'payment-1',
+          paymentGroup: null,
+          paymentMethodRaw: null,
+        })),
       } as never,
       {
         rpc,
@@ -300,6 +304,84 @@ describe('PaymentsService amount mapping helpers', () => {
     expect((service as any).mapCashfreeOrderStatus('PAID')).toBe('paid');
     expect((service as any).mapCashfreeOrderStatus('EXPIRED')).toBe('failed');
     expect((service as any).mapCashfreeOrderStatus('ACTIVE')).toBe('pending');
+  });
+});
+
+describe('PaymentsService COD guards (mocked)', () => {
+  it('rejects Cashfree session creation for COD orders', async () => {
+    const orderId = '11111111-1111-1111-1111-111111111111';
+    const orderQuery = {
+      select: jest.fn().mockReturnThis(),
+      eq: jest.fn().mockReturnThis(),
+      maybeSingle: jest.fn(async () => ({
+        data: {
+          id: orderId,
+          user_id: 'customer-1',
+          order_number: 'A-1001',
+          kitchen_id: 'kitchen-1',
+          payment_status: 'pending',
+          payment_method: 'cash_on_delivery',
+          collector_name: 'Mitra',
+          collector_phone: '9876543210',
+          total: 118,
+          currency: 'INR',
+          cashfree_order_id: null,
+          cashfree_cf_order_id: null,
+          cashfree_payment_session_id: null,
+          cashfree_payment_id: null,
+          payment_session_created_at: null,
+          payment_verified_at: null,
+        },
+        error: null,
+      })),
+    };
+    const service = new PaymentsService(
+      { get: () => undefined } as never,
+      { createOrder: jest.fn() } as never,
+      { rpc: jest.fn(), from: jest.fn(() => orderQuery) } as never,
+    );
+
+    await expect(service.createSession('customer-1', orderId)).rejects.toThrow(
+      /cash on delivery/i,
+    );
+  });
+
+  it('rejects Cashfree verification for COD orders', async () => {
+    const orderId = '11111111-1111-1111-1111-111111111111';
+    const orderQuery = {
+      select: jest.fn().mockReturnThis(),
+      eq: jest.fn().mockReturnThis(),
+      maybeSingle: jest.fn(async () => ({
+        data: {
+          id: orderId,
+          user_id: 'customer-1',
+          order_number: 'A-1001',
+          kitchen_id: 'kitchen-1',
+          payment_status: 'pending',
+          payment_method: 'cash_on_delivery',
+          collector_name: 'Mitra',
+          collector_phone: '9876543210',
+          total: 118,
+          currency: 'INR',
+          cashfree_order_id: null,
+          cashfree_cf_order_id: null,
+          cashfree_payment_session_id: null,
+          cashfree_payment_id: null,
+          payment_session_created_at: null,
+          payment_verified_at: null,
+        },
+        error: null,
+      })),
+    };
+    const service = new PaymentsService(
+      { get: () => undefined } as never,
+      { fetchOrder: jest.fn(), fetchLatestPaymentDetails: jest.fn() } as never,
+      { rpc: jest.fn(), from: jest.fn(() => orderQuery) } as never,
+    );
+
+    await expect(service.verifyPayment('customer-1', orderId)).rejects.toThrow(
+      /cash on delivery/i,
+    );
   });
 });
 

@@ -217,7 +217,7 @@ export class AdminFoodMenuService {
       builder = builder.eq('category_id', categoryId);
     }
     if (raw.q?.trim()) {
-      builder = await this.applySearchFilter(client, builder, raw.q.trim());
+      await this.applySearchFilter(client, builder, raw.q.trim());
     }
 
     const { data, error, count } = await builder
@@ -418,46 +418,75 @@ export class AdminFoodMenuService {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     builder: any,
     q: string,
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  ): Promise<any> {
+  ): Promise<void> {
     const pattern = `%${this.escapeIlikePattern(q)}%`;
     const kitchenIds = await this.findKitchenIdsForSearch(client, pattern);
 
     if (kitchenIds.length > 0) {
       const idList = kitchenIds.join(',');
-      return builder.or(`name.ilike.${pattern},kitchen_id.in.(${idList})`);
+      builder.or(`name.ilike.${pattern},kitchen_id.in.(${idList})`);
+      return;
     }
-    return builder.ilike('name', pattern);
+    builder.ilike('name', pattern);
   }
 
   private async findKitchenIdsForSearch(
     client: SupabaseClient,
     pattern: string,
   ): Promise<string[]> {
-    const { data, error } = await client
-      .from('kitchens')
-      .select(
-        `
-        id,
-        cook:cooks!inner (
-          display_name
-        )
-      `,
-      )
-      .or(`name.ilike.${pattern},cooks.display_name.ilike.${pattern}`);
+    const [byKitchenName, byCookName] = await Promise.all([
+      client.from('kitchens').select('id').ilike('name', pattern),
+      client.from('cooks').select('id').ilike('display_name', pattern),
+    ]);
 
-    if (error) {
+    if (byKitchenName.error) {
       this.logger.error(
-        `Admin food menu kitchen search failed: ${error.message}`,
+        `Admin food menu kitchen-name search failed: ${byKitchenName.error.message}`,
+      );
+      throw new ServiceUnavailableException(
+        'Unable to load food menu items.',
+      );
+    }
+    if (byCookName.error) {
+      this.logger.error(
+        `Admin food menu cook-name search failed: ${byCookName.error.message}`,
       );
       throw new ServiceUnavailableException(
         'Unable to load food menu items.',
       );
     }
 
-    return ((data ?? []) as Array<{ id: string }>)
+    const kitchenIds = new Set<string>(
+      ((byKitchenName.data ?? []) as Array<{ id: string }>)
+        .map((row) => row.id)
+        .filter(Boolean),
+    );
+
+    const cookIds = ((byCookName.data ?? []) as Array<{ id: string }>)
       .map((row) => row.id)
       .filter(Boolean);
+
+    if (cookIds.length > 0) {
+      const { data: kitchensByCook, error: kitchensByCookError } = await client
+        .from('kitchens')
+        .select('id')
+        .in('cook_id', cookIds);
+
+      if (kitchensByCookError) {
+        this.logger.error(
+          `Admin food menu cook-kitchen lookup failed: ${kitchensByCookError.message}`,
+        );
+        throw new ServiceUnavailableException(
+          'Unable to load food menu items.',
+        );
+      }
+
+      for (const row of (kitchensByCook ?? []) as Array<{ id: string }>) {
+        if (row.id) kitchenIds.add(row.id);
+      }
+    }
+
+    return [...kitchenIds];
   }
 
   private toListItem(row: DishRow): AdminFoodItemListItemDto {

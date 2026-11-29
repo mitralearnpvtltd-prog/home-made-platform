@@ -16,6 +16,7 @@ function money(value: number) {
 }
 
 function formatStatusLabel(status: string) {
+  if (status === "confirmed") return "Accept";
   return status.replace(/_/g, " ");
 }
 
@@ -38,7 +39,7 @@ const ORDER_FILTER_STEPS: Array<{
   label: string;
 }> = [
   { key: "placed", label: "Placed" },
-  { key: "confirmed", label: "Confirmed" },
+  { key: "confirmed", label: "Accept" },
   { key: "preparing", label: "Preparing" },
   { key: "ready_for_pickup", label: "Ready for Pickup" },
   { key: "completed", label: "Completed" },

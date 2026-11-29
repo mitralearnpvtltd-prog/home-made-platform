@@ -2,10 +2,12 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { clearAuthSession, type AuthProfile } from "../lib/authSession";
 import { navigate, PATHS } from "../navigation";
 import {
-  ADMIN_NAV,
   adminNavLeafKey,
   adminPageTitle,
+  filterAdminNavigation,
+  hasAdminPathPermission,
   isAdminNavGroupActive,
+  isAdminNavGroupOpen,
   isAdminNavPathActive,
   isFoodMenuPath,
   type AdminNavGroup,
@@ -63,10 +65,12 @@ function BellIcon() {
 export function AdminLayout({
   path,
   profile,
+  permissionCodes,
   children,
 }: {
   path: string;
   profile: AuthProfile;
+  permissionCodes: string[];
   children: ReactNode;
 }) {
   const [navOpen, setNavOpen] = useState(false);
@@ -76,6 +80,11 @@ export function AdminLayout({
   const menuRef = useRef<HTMLDivElement | null>(null);
   const headerSearchTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const foodMenuSearch = isFoodMenuPath(path);
+  const permissions = useMemo(() => new Set(permissionCodes), [permissionCodes]);
+  const visibleNavigation = useMemo(
+    () => filterAdminNavigation(permissions),
+    [permissions],
+  );
   const { title, subtitle } = adminPageTitle(path);
   const initials =
     (profile.fullName ?? profile.email ?? "A")
@@ -87,13 +96,13 @@ export function AdminLayout({
 
   const activeGroupIds = useMemo(() => {
     const ids: string[] = [];
-    for (const entry of ADMIN_NAV) {
+    for (const entry of visibleNavigation) {
       if (entry.kind === "group" && isAdminNavGroupActive(path, entry)) {
         ids.push(entry.id);
       }
     }
     return ids;
-  }, [path]);
+  }, [path, visibleNavigation]);
 
   useEffect(() => {
     setNavOpen(false);
@@ -166,7 +175,7 @@ export function AdminLayout({
   function toggleGroup(group: AdminNavGroup) {
     setExpandedGroups((current) => ({
       ...current,
-      [group.id]: !current[group.id],
+      [group.id]: !isAdminNavGroupOpen(path, group, current),
     }));
   }
 
@@ -198,7 +207,7 @@ export function AdminLayout({
         </div>
 
         <nav className="ad-nav">
-          {ADMIN_NAV.map((entry) => {
+          {visibleNavigation.map((entry) => {
             if (entry.kind === "link") {
               const active = isAdminNavPathActive(path, entry.path);
               return (
@@ -214,7 +223,7 @@ export function AdminLayout({
               );
             }
 
-            const open = Boolean(expandedGroups[entry.id]) || isAdminNavGroupActive(path, entry);
+            const open = isAdminNavGroupOpen(path, entry, expandedGroups);
             const hubActive =
               Boolean(entry.hubPath) && isAdminNavPathActive(path, entry.hubPath!);
             return (
@@ -323,15 +332,17 @@ export function AdminLayout({
               </label>
             ) : null}
 
-            <button
-              type="button"
-              className="ad-icon-btn"
-              aria-label="Notifications"
-              title="Open notifications"
-              onClick={() => go(PATHS.adminNotifications)}
-            >
-              <BellIcon />
-            </button>
+            {hasAdminPathPermission(PATHS.adminNotifications, permissions) ? (
+              <button
+                type="button"
+                className="ad-icon-btn"
+                aria-label="Notifications"
+                title="Open notifications"
+                onClick={() => go(PATHS.adminNotifications)}
+              >
+                <BellIcon />
+              </button>
+            ) : null}
 
             <div className="ad-profile" ref={menuRef}>
               <button
@@ -349,16 +360,18 @@ export function AdminLayout({
               </button>
               {menuOpen ? (
                 <div className="ad-menu" role="menu">
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      setMenuOpen(false);
-                      go(PATHS.adminSettings);
-                    }}
-                  >
-                    Settings
-                  </button>
+                  {hasAdminPathPermission(PATHS.adminSettings, permissions) ? (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        go(PATHS.adminSettings);
+                      }}
+                    >
+                      Settings
+                    </button>
+                  ) : null}
                   <button type="button" role="menuitem" onClick={logout}>
                     Log out
                   </button>

@@ -14,7 +14,11 @@ export function isPaymentPaid(status: string | null | undefined): boolean {
   return normalizePaymentStatus(status) === "paid";
 }
 
-export function canRetryPayment(status: string | null | undefined): boolean {
+export function canRetryPayment(
+  status: string | null | undefined,
+  paymentMethod?: string | null,
+): boolean {
+  if ((paymentMethod ?? "").toLowerCase() === "cash_on_delivery") return false;
   const value = normalizePaymentStatus(status);
   return value === "pending" || value === "failed";
 }

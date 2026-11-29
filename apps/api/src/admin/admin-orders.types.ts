@@ -2,6 +2,7 @@ import type {
   AdminOrderSortField,
   AdminOrderSortOrder,
   AdminOrderStatus,
+  AdminPaymentMethodFilter,
   AdminPaymentStatus,
 } from './dto/list-admin-orders.query.dto';
 
@@ -36,6 +37,8 @@ export type AdminOrderListItemDto = {
   priority: AdminOrderPriority | null;
   /** Present only when Cashfree payment refs exist on the order. */
   paymentProvider: 'cashfree' | null;
+  /** Raw payment method when known from stored payment data; null/unknown otherwise. */
+  paymentMethod: string | null;
   total: number;
   currency: string;
   collectorName: string;
@@ -59,6 +62,11 @@ export type AdminOrderDetailDto = {
   /** Waiting-time priority; null for completed/cancelled. */
   priority: AdminOrderPriority | null;
   paymentProvider: 'cashfree' | null;
+  /** Raw payment method when known from stored payment data; null/unknown otherwise. */
+  paymentMethod: string | null;
+  paymentCollectedAt: string | null;
+  paymentCollectedBy: string | null;
+  paymentCollectionSource: 'rider' | 'admin' | null;
   collectorName: string;
   collectorPhone: string;
   collectionPoint: string | null;
@@ -101,6 +109,7 @@ export type AdminOrderListQuery = {
   busNumber?: string;
   status?: AdminOrderStatus;
   paymentStatus?: AdminPaymentStatus;
+  paymentMethod?: AdminPaymentMethodFilter;
   from?: string;
   to?: string;
   /** No active delivery partner assignment. */

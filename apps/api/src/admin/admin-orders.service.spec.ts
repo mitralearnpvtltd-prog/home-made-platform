@@ -16,13 +16,16 @@ import { AuthGuard } from '../auth/auth.guard';
  */
 
 type FilterCall = { op: string; col: string; val: string };
+type QueryError = { message: string; code?: string };
 
 function createOrdersMockClient(options: {
   listRows?: unknown[];
   listCount?: number;
-  listError?: { message: string } | null;
+  listError?: QueryError | null;
+  listErrors?: Array<QueryError | null>;
   detailRow?: unknown | null;
-  detailError?: { message: string } | null;
+  detailError?: QueryError | null;
+  detailErrors?: Array<QueryError | null>;
   /** Active assignment rows returned when listing order_delivery_assignments. */
   activeAssignments?: Array<{ order_id: string }>;
   assignmentsError?: { message: string } | null;
@@ -31,8 +34,10 @@ function createOrdersMockClient(options: {
     listRows = [],
     listCount = listRows.length,
     listError = null,
+    listErrors,
     detailRow = null,
     detailError = null,
+    detailErrors,
     activeAssignments = [],
     assignmentsError = null,
   } = options;
@@ -41,10 +46,28 @@ function createOrdersMockClient(options: {
   let lastOrder: { col: string; ascending: boolean } | null = null;
   let lastRange: { from: number; to: number } | null = null;
   let detailMode = false;
+  let listQueryIndex = 0;
+  let detailQueryIndex = 0;
+  const orderSelects: string[] = [];
+
+  function nextListError(): QueryError | null {
+    if (listErrors) return listErrors[listQueryIndex++] ?? null;
+    listQueryIndex += 1;
+    return listError;
+  }
+
+  function nextDetailError(): QueryError | null {
+    if (detailErrors) return detailErrors[detailQueryIndex++] ?? null;
+    detailQueryIndex += 1;
+    return detailError;
+  }
 
   function createOrdersBuilder() {
     const builder: Record<string, unknown> = {};
-    builder.select = jest.fn(() => builder);
+    builder.select = jest.fn((selection: string) => {
+      orderSelects.push(selection);
+      return builder;
+    });
     builder.eq = jest.fn((col: string, val: string) => {
       filters.push({ op: 'eq', col, val });
       if (col === 'id') detailMode = true;
@@ -66,6 +89,10 @@ function createOrdersMockClient(options: {
       filters.push({ op: 'lte', col, val });
       return builder;
     });
+    builder.is = jest.fn((col: string, val: unknown) => {
+      filters.push({ op: 'is', col, val: String(val) });
+      return builder;
+    });
     builder.not = jest.fn((col: string, op: string, val: string) => {
       filters.push({ op: `not:${op}`, col, val });
       return builder;
@@ -78,24 +105,29 @@ function createOrdersMockClient(options: {
       lastRange = { from, to };
       return builder;
     });
-    builder.maybeSingle = jest.fn(async () => ({
-      data: detailError ? null : detailRow,
-      error: detailError,
-    }));
+    builder.maybeSingle = jest.fn(async () => {
+      const error = nextDetailError();
+      return {
+        data: error ? null : detailRow,
+        error,
+      };
+    });
     builder.then = (
       onFulfilled?: (value: unknown) => unknown,
       onRejected?: (reason: unknown) => unknown,
     ) => {
       if (detailMode) {
+        const error = nextDetailError();
         return Promise.resolve({
-          data: detailError ? null : detailRow,
-          error: detailError,
+          data: error ? null : detailRow,
+          error,
         }).then(onFulfilled, onRejected);
       }
+      const error = nextListError();
       return Promise.resolve({
-        data: listError ? null : listRows,
-        error: listError,
-        count: listError ? null : listCount,
+        data: error ? null : listRows,
+        error,
+        count: error ? null : listCount,
       }).then(onFulfilled, onRejected);
     };
     return builder;
@@ -123,7 +155,9 @@ function createOrdersMockClient(options: {
     filters,
     getLastOrder: () => lastOrder,
     getLastRange: () => lastRange,
+    getOrderSelects: () => orderSelects,
     client: {
+      rpc: jest.fn(async () => ({ data: null, error: null })),
       from(table: string) {
         if (table === 'order_delivery_assignments') {
           return createAssignmentsBuilder();
@@ -134,6 +168,15 @@ function createOrdersMockClient(options: {
       },
     },
   };
+}
+
+function expectCustomerProfileRelationship(selects: string[]): void {
+  expect(selects.length).toBeGreaterThan(0);
+  for (const select of selects) {
+    expect(select.replace(/\s+/g, '')).toContain(
+      'profiles:profiles!orders_user_id_profiles_restrict_fkey(id,full_name,email,phone)',
+    );
+  }
 }
 
 const sampleListRow = {
@@ -152,6 +195,7 @@ const sampleListRow = {
   cashfree_cf_order_id: null,
   cashfree_payment_id: 'pay-1',
   payment_verified_at: '2026-11-21T10:01:00.000Z',
+  payment_method: null,
   kitchens: { name: "Swathi's Kitchen" },
   profiles: {
     id: '33333333-3333-3333-3333-333333333333',
@@ -207,10 +251,28 @@ describe('AdminService orders (mocked)', () => {
     expect(result.items).toHaveLength(1);
     expect(result.items[0]?.orderNumber).toBe('AHA-20261121-000062');
     expect(result.items[0]?.paymentProvider).toBe('cashfree');
+    expect(result.items[0]?.paymentMethod).toBeNull();
     expect(result.items[0]?.customer?.email).toBe('customer@example.com');
     expect(result.items[0]?.priority).toBeDefined();
     expect(['high', 'medium', 'low', null]).toContain(result.items[0]?.priority);
     expect(mock.getLastRange()).toEqual({ from: 0, to: 19 });
+  });
+
+  it('uses the customer FK in both COD and legacy order-list selects', async () => {
+    const mock = createOrdersMockClient({
+      listRows: [sampleListRow],
+      listCount: 1,
+      listErrors: [
+        { message: 'column orders.payment_method does not exist', code: '42703' },
+        null,
+      ],
+    });
+    const service = new AdminService(mock.client as never);
+
+    await service.listOrders({});
+
+    expect(mock.getOrderSelects()).toHaveLength(2);
+    expectCustomerProfileRelationship(mock.getOrderSelects());
   });
 
   it('sorts by waiting-time priority High to Low with oldest within band', async () => {
@@ -523,8 +585,42 @@ describe('AdminService orders (mocked)', () => {
     expect(detail.itemCount).toBe(1);
     expect(detail.customer?.email).toBe('customer@example.com');
     expect(detail.paymentProvider).toBe('cashfree');
+    expect(detail.paymentMethod).toBeNull();
     expect(detail).not.toHaveProperty('cashfree_payment_session_id');
     expect(JSON.stringify(detail)).not.toContain('payment_session');
+  });
+
+  it('uses the customer FK in both COD and legacy order-detail selects', async () => {
+    const mock = createOrdersMockClient({
+      detailRow: sampleDetailRow,
+      detailErrors: [
+        { message: 'column orders.payment_method does not exist', code: '42703' },
+        null,
+      ],
+    });
+    const service = new AdminService(mock.client as never);
+
+    await service.getOrder(sampleDetailRow.id);
+
+    expect(mock.getOrderSelects()).toHaveLength(2);
+    expectCustomerProfileRelationship(mock.getOrderSelects());
+  });
+
+  it('returns null paymentMethod when order has no stored payment method data', async () => {
+    const mock = createOrdersMockClient({
+      detailRow: {
+        ...sampleDetailRow,
+        cashfree_order_id: null,
+        cashfree_cf_order_id: null,
+        cashfree_payment_id: null,
+        payment_verified_at: null,
+      },
+    });
+    const service = new AdminService(mock.client as never);
+    const detail = await service.getOrder(sampleDetailRow.id);
+
+    expect(detail.paymentProvider).toBeNull();
+    expect(detail.paymentMethod).toBeNull();
   });
 
   it('returns 404 when order is missing', async () => {
@@ -540,6 +636,97 @@ describe('AdminService orders (mocked)', () => {
     await expect(service.listOrders({})).rejects.toBeInstanceOf(
       ServiceUnavailableException,
     );
+  });
+
+  it('filters by stored payment method', async () => {
+    const mock = createOrdersMockClient({ listRows: [], listCount: 0 });
+    const service = new AdminService(mock.client as never);
+    await service.listOrders({ paymentMethod: 'cash_on_delivery' });
+    expect(mock.filters).toContainEqual({
+      op: 'eq',
+      col: 'payment_method',
+      val: 'cash_on_delivery',
+    });
+  });
+
+  it('filters unknown payment method as null', async () => {
+    const mock = createOrdersMockClient({ listRows: [], listCount: 0 });
+    const service = new AdminService(mock.client as never);
+    await service.listOrders({ paymentMethod: 'unknown' });
+    expect(
+      mock.filters.some(
+        (f) =>
+          f.col === 'payment_method' &&
+          (f.op === 'is' || f.val === 'null' || f.val === null),
+      ),
+    ).toBe(true);
+  });
+
+  it('confirms COD collection through admin RPC', async () => {
+    const mock = createOrdersMockClient({});
+    (mock.client.rpc as jest.Mock).mockResolvedValueOnce({
+      data: {
+        applied: true,
+        order_id: sampleListRow.id,
+        payment_status: 'paid',
+        already_collected: false,
+        payment_collected_at: '2026-11-23T10:00:00.000Z',
+        payment_collected_by: 'admin-user-id',
+        payment_collection_source: 'admin',
+      },
+      error: null,
+    });
+    const service = new AdminService(mock.client as never);
+    const result = await service.confirmCodCollection(
+      sampleListRow.id,
+      'admin-user-id',
+    );
+    expect(mock.client.rpc).toHaveBeenCalledWith('order_confirm_cod_collection', {
+      p_order_id: sampleListRow.id,
+      p_actor_user_id: 'admin-user-id',
+      p_source: 'admin',
+    });
+    expect(result).toEqual({
+      applied: true,
+      orderId: sampleListRow.id,
+      paymentStatus: 'paid',
+      alreadyCollected: false,
+      paymentCollectedAt: '2026-11-23T10:00:00.000Z',
+      paymentCollectedBy: 'admin-user-id',
+      paymentCollectionSource: 'admin',
+    });
+  });
+
+  it('returns already-collected result when COD collection is idempotent', async () => {
+    const mock = createOrdersMockClient({});
+    (mock.client.rpc as jest.Mock).mockResolvedValueOnce({
+      data: {
+        applied: false,
+        order_id: sampleListRow.id,
+        payment_status: 'paid',
+        already_collected: true,
+        payment_collected_at: '2026-11-23T10:00:00.000Z',
+        payment_collected_by: 'admin-user-id',
+        payment_collection_source: 'admin',
+      },
+      error: null,
+    });
+    const service = new AdminService(mock.client as never);
+    const result = await service.confirmCodCollection(sampleListRow.id, 'admin-user-id');
+    expect(result.alreadyCollected).toBe(true);
+    expect(result.paymentStatus).toBe('paid');
+  });
+
+  it('maps cancelled COD collection RPC error to conflict', async () => {
+    const mock = createOrdersMockClient({});
+    (mock.client.rpc as jest.Mock).mockResolvedValueOnce({
+      data: null,
+      error: { message: 'cancelled COD order cannot be collected' },
+    });
+    const service = new AdminService(mock.client as never);
+    await expect(
+      service.confirmCodCollection(sampleListRow.id, 'admin-user-id'),
+    ).rejects.toMatchObject({ status: 409 });
   });
 });
 

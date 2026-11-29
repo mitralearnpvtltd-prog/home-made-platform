@@ -1,27 +1,39 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { ApiError, getAdminSession } from "../lib/api";
+import { ApiError, getAdminSession, type AdminSession } from "../lib/api";
 import {
   clearAuthSession,
   getAccessToken,
-  type AuthProfile,
 } from "../lib/authSession";
 import { navigate, PATHS } from "../navigation";
 import "../styles/admin.css";
 import { AdminAnalyticsPage } from "./AdminAnalyticsPage";
+import { AdminAuditLogsPage } from "./AdminAuditLogsPage";
 import { AdminBusRoutesPage } from "./AdminBusRoutesPage";
 import { AdminCustomersPage } from "./AdminCustomersPage";
 import { AdminDashboardPage } from "./AdminDashboardPage";
 import { AdminFinancePage } from "./AdminFinancePage";
 import { AdminFoodMenuPage } from "./AdminFoodMenuPage";
-import { AdminHomeChefsPage } from "./AdminHomeChefsPage";
+import AdminHomeChefsPage from "./AdminHomeChefsPage";
 import { AdminLayout } from "./AdminLayout";
 import { AdminLoginPage } from "./AdminLoginPage";
 import { AdminOrdersPage } from "./AdminOrdersPage";
+import { AdminNotificationsPage } from "./AdminNotificationsPage";
+import { AdminPromotionsPage } from "./AdminPromotionsPage";
+import { AdminReviewsPage } from "./AdminReviewsPage";
 import { AdminRidersPage } from "./AdminRidersPage";
+import { AdminSettingsPage } from "./AdminSettingsPage";
 import { AdminSupportPage } from "./AdminSupportPage";
+import { AdminUsersRolesPage } from "./AdminUsersRolesPage";
 import {
+  busRoutesViewFromPath,
+  adminOrdersViewFromPath,
   analyticsTabFromPath,
+  customersTabFromPath,
+  financeViewFromPath,
+  foodMenuViewFromPath,
+  getAdminLandingPath,
   findAdminNavLeaf,
+  hasAdminPathPermission,
   isAnalyticsPath,
   isBusRoutesPath,
   isCustomersPath,
@@ -35,11 +47,13 @@ import {
 import { AdminSectionPage } from "./AdminSectionPage";
 
 function AdminGate({
+  path,
   children,
 }: {
-  children: (profile: AuthProfile) => ReactNode;
+  path: string;
+  children: (session: AdminSession) => ReactNode;
 }) {
-  const [profile, setProfile] = useState<AuthProfile | null>(null);
+  const [session, setSession] = useState<AdminSession | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [needsLogin, setNeedsLogin] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -52,7 +66,7 @@ function AdminGate({
     if (!token) {
       setNeedsLogin(true);
       setLoading(false);
-      setError("Sign in with an administrator account to continue.");
+      setError("Sign in with an authorized Admin Console account to continue.");
       // Dedicated admin login — never the customer /login overlay.
       queueMicrotask(() => navigate(PATHS.adminLogin, { replace: true }));
       return;
@@ -63,10 +77,19 @@ function AdminGate({
     setNeedsLogin(false);
     setError(null);
     void getAdminSession(controller.signal)
-      .then((session) => setProfile(session.profile))
+      .then((adminSession) => {
+        setSession(adminSession);
+        const permissions = new Set(adminSession.permissions);
+        if (
+          path === PATHS.admin &&
+          !hasAdminPathPermission(path, permissions)
+        ) {
+          navigate(getAdminLandingPath(permissions), { replace: true });
+        }
+      })
       .catch((err) => {
         if (controller.signal.aborted) return;
-        setProfile(null);
+        setSession(null);
         if (err instanceof ApiError && err.status === 401) {
           setNeedsLogin(true);
           setError("Your session expired. Please sign in again.");
@@ -76,7 +99,7 @@ function AdminGate({
         if (err instanceof ApiError && err.status === 403) {
           setNeedsLogin(false);
           setError(
-            "Administrator access required. This signed-in account does not have the admin role.",
+            "Admin Console access required. This account has no assigned Admin-console permissions.",
           );
           return;
         }
@@ -105,7 +128,7 @@ function AdminGate({
     );
   }
 
-  if (error || !profile) {
+  if (error || !session) {
     return (
       <div className="ad-shell is-collapsed">
         <div className="ad-content">
@@ -148,18 +171,44 @@ function AdminGate({
     );
   }
 
-  return <>{children(profile)}</>;
+  const permissions = new Set(session.permissions);
+  if (!hasAdminPathPermission(path, permissions)) {
+    const landingPath = getAdminLandingPath(permissions);
+    return (
+      <div className="ad-shell is-collapsed">
+        <div className="ad-content">
+          <div className="ad-locked">
+            <h2>Permission required</h2>
+            <p>Your role does not have access to this Admin Console module.</p>
+            <button
+              type="button"
+              className="ad-btn ad-btn--primary"
+              onClick={() => navigate(landingPath, { replace: true })}
+            >
+              Open an assigned module
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  return <>{children(session)}</>;
 }
 
 function AdminPage({ path }: { path: string }) {
   if (path === PATHS.admin) return <AdminDashboardPage />;
+  if (path === PATHS.adminUsersRoles) return <AdminUsersRolesPage />;
   if (path === PATHS.adminCookApplications || path === PATHS.adminApplications) {
     // Preserve cook-applications URL as Home Chefs → Cook Applications tab.
     return <AdminHomeChefsPage initialTab="applications" />;
   }
   if (isHomeChefsPath(path)) {
-    // Former Home Chefs submenu routes open the unified page.
-    return <AdminHomeChefsPage initialTab="all" />;
+    return (
+      <AdminHomeChefsPage
+        initialTab={path === PATHS.adminChefsPending ? "verification" : "all"}
+      />
+    );
   }
   if (path === PATHS.adminDeliveryApplications) {
     // Preserve delivery-applications URL as Riders → Rider Applications tab.
@@ -180,24 +229,40 @@ function AdminPage({ path }: { path: string }) {
     return <AdminCustomersPage initialTab="all" />;
   }
   if (isCustomersPath(path)) {
-    return <AdminCustomersPage initialTab="all" />;
+    return <AdminCustomersPage initialTab={customersTabFromPath(path)} />;
   }
   if (path === PATHS.adminBusTrips) {
     return <AdminBusRoutesPage initialTab="completed" />;
+  }
+  if (path === PATHS.adminBusCancelledTrips) {
+    return <AdminBusRoutesPage initialTab="cancelled" />;
   }
   if (path === PATHS.adminBusPassengerOrders) {
     return <AdminBusRoutesPage initialTab="passenger-orders" />;
   }
   if (isBusRoutesPath(path)) {
-    return <AdminBusRoutesPage initialTab="all" />;
+    return (
+      <AdminBusRoutesPage
+        key={path}
+        initialTab={busRoutesViewFromPath(path)}
+      />
+    );
   }
   if (isFinancePath(path)) {
-    // Former Finance submenu routes open the Phase A Finance page.
-    return <AdminFinancePage />;
+    return (
+      <AdminFinancePage
+        key={path}
+        initialTab={financeViewFromPath(path)}
+      />
+    );
   }
   if (isFoodMenuPath(path)) {
-    // Former Food / Menu submenu routes open the Phase 1 management page.
-    return <AdminFoodMenuPage />;
+    return (
+      <AdminFoodMenuPage
+        key={path}
+        initialTab={foodMenuViewFromPath(path)}
+      />
+    );
   }
   if (isAnalyticsPath(path)) {
     return <AdminAnalyticsPage initialTab={analyticsTabFromPath(path)} />;
@@ -207,13 +272,40 @@ function AdminPage({ path }: { path: string }) {
   }
   if (
     path === PATHS.adminOrders ||
+    path === PATHS.adminOrdersUnassigned ||
+    path === PATHS.adminOrdersCompleted ||
     path === PATHS.adminOrdersLive ||
     path === PATHS.adminOrdersCancelled ||
     path === PATHS.adminOrdersScheduled ||
     path === PATHS.adminOrdersDelayed
   ) {
-    // Former submenu routes open the unified Order Management page.
-    return <AdminOrdersPage />;
+    return (
+      <AdminOrdersPage
+        key={path}
+        initialView={adminOrdersViewFromPath(path)}
+      />
+    );
+  }
+  if (
+    path === PATHS.adminOffers ||
+    path === PATHS.adminPromotionsCreate
+  ) {
+    return <AdminPromotionsPage path={path} />;
+  }
+  if (
+    path === PATHS.adminReviews ||
+    path === PATHS.adminReviewsRatings
+  ) {
+    return <AdminReviewsPage />;
+  }
+  if (path === PATHS.adminNotifications) {
+    return <AdminNotificationsPage />;
+  }
+  if (path === PATHS.adminAuditLogs) {
+    return <AdminAuditLogsPage />;
+  }
+  if (path === PATHS.adminSettings) {
+    return <AdminSettingsPage />;
   }
 
   const item = findAdminNavLeaf(path);
@@ -250,11 +342,12 @@ export function AdminApp({ path }: { path: string }) {
   }
 
   return (
-    <AdminGate>
-      {(profile) => (
+    <AdminGate path={path}>
+      {(session) => (
         <AdminLayout
           path={path === PATHS.adminApplications ? PATHS.adminCookApplications : path}
-          profile={profile}
+          profile={session.profile}
+          permissionCodes={session.permissions}
         >
           <AdminPage path={path} />
         </AdminLayout>

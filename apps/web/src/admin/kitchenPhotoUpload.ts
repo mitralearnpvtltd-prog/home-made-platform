@@ -26,12 +26,14 @@ export function isAcceptedKitchenPhotoFile(file: {
   return null;
 }
 
-/** Create chef must not submit while a photo upload is in flight. */
+/** Create chef must not submit while a photo upload or cleanup is in flight. */
 export function canSubmitHomeChefCreate(options: {
   uploadInProgress: boolean;
+  cleanupInProgress?: boolean;
   createBusy?: boolean;
 }): boolean {
   if (options.uploadInProgress) return false;
+  if (options.cleanupInProgress) return false;
   if (options.createBusy) return false;
   return true;
 }

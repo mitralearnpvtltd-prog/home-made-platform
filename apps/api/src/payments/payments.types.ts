@@ -37,6 +37,7 @@ export type OrderPaymentRow = {
   order_number: string;
   kitchen_id: string;
   payment_status: string;
+  payment_method: string | null;
   collector_name: string;
   collector_phone: string;
   total: number | string;

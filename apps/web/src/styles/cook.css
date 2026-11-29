@@ -817,6 +817,7 @@
   display: flex;
   flex-direction: column;
   min-width: 0;
+  font-family: var(--font-family);
 }
 
 .ck-cook-copy h2 {
@@ -1074,6 +1075,13 @@
 
 .ck-rating--empty {
   color: #9a8b86;
+}
+
+.ck-admin-rating {
+  margin: 0.35rem 0 0;
+  color: #74615b;
+  font-size: 0.82rem;
+  font-weight: 600;
 }
 
 .ck-kitchen-head .ck-from svg {
@@ -1401,6 +1409,45 @@
   max-height: 8px;
   border-radius: 50%;
   background: #1f7a4d;
+}
+
+.ck-nonveg {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  min-width: 16px;
+  min-height: 16px;
+  max-width: 16px;
+  max-height: 16px;
+  overflow: hidden;
+  border: 1.5px solid #b23a48;
+  border-radius: 50%;
+  background: #fff;
+  pointer-events: none;
+  box-sizing: border-box;
+  contain: strict;
+}
+
+.ck-nonveg::before,
+.ck-nonveg::after {
+  content: none !important;
+  display: none !important;
+}
+
+.ck-nonveg-dot {
+  display: block;
+  width: 8px;
+  height: 8px;
+  min-width: 8px;
+  min-height: 8px;
+  max-width: 8px;
+  max-height: 8px;
+  border-radius: 50%;
+  background: #b23a48;
 }
 
 .ck-meal-card h3,
@@ -4495,7 +4542,8 @@
   .ck-page--menu .ck-search,
   .ck-page--menu .ck-meal-meta,
   .ck-page--menu .ck-details,
-  .ck-page--menu .ck-veg {
+  .ck-page--menu .ck-veg,
+  .ck-page--menu .ck-nonveg {
     display: none;
   }
 

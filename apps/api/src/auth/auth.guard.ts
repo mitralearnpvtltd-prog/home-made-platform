@@ -8,7 +8,13 @@ import type { Request } from 'express';
 import { AuthService } from './auth.service';
 import type { AuthenticatedUser } from './auth.constants';
 
-export type AuthedRequest = Request & { authUser?: AuthenticatedUser };
+export type AdminRoleAssignment = { id: string; code: string };
+
+export type AuthedRequest = Request & {
+  authUser?: AuthenticatedUser;
+  adminRoleAssignments?: AdminRoleAssignment[];
+  adminPermissionCodes?: string[];
+};
 
 @Injectable()
 export class AuthGuard implements CanActivate {

@@ -26,6 +26,7 @@ async function bootstrap() {
   app.enableCors({
     origin: corsOrigins,
     credentials: true,
+    exposedHeaders: ['X-Admin-Audit-Outcome'],
   });
   app.useGlobalPipes(
     new ValidationPipe({

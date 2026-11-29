@@ -16,6 +16,7 @@ export type ApiRequestOptions = {
   signal?: AbortSignal;
   /** When true, attach the stored bearer access token if present. */
   auth?: boolean;
+  onResponse?: (response: Response) => void;
 };
 
 export class ApiError extends Error {
@@ -92,7 +93,14 @@ export async function apiRequest<T>(
   path: string,
   options: ApiRequestOptions = {},
 ): Promise<T> {
-  const { method = "GET", body, headers, signal, auth = false } = options;
+  const {
+    method = "GET",
+    body,
+    headers,
+    signal,
+    auth = false,
+    onResponse,
+  } = options;
   const requestHeaders = new Headers(headers);
 
   if (body !== undefined && !requestHeaders.has("Content-Type")) {
@@ -119,6 +127,8 @@ export async function apiRequest<T>(
       error instanceof Error ? error.message : "Network request failed";
     throw new ApiError(`Unable to reach the API: ${message}`, 0, error);
   }
+
+  onResponse?.(response);
 
   if (!response.ok) {
     const { message, details } = await parseErrorMessage(response);
@@ -192,6 +202,7 @@ export type KitchenListItem = {
   id: string;
   cookId: string;
   name: string;
+  tagline: string | null;
   blurb: string | null;
   offerLabel: string | null;
   offerType: "meals-snacks" | "snacks" | null;
@@ -202,7 +213,11 @@ export type KitchenListItem = {
   /** null = unknown; do not treat as non-vegetarian */
   isVegetarian: boolean | null;
   rating: number | null;
+  adminRating: number | null;
   reviewCount: number;
+  foodCategories: string[];
+  availabilityStart: string | null;
+  availabilityEnd: string | null;
 };
 
 export function listKitchens(signal?: AbortSignal): Promise<KitchenListItem[]> {
@@ -227,6 +242,10 @@ export type KitchenDish = {
   categoryCode: string | null;
   sortOrder: number;
   isAvailable: boolean;
+  /** Primary gallery image URL; null when not uploaded. */
+  photoUrl?: string | null;
+  /** Derived from Veg/Non-Veg tag; null when unspecified. */
+  isVegetarian?: boolean | null;
 };
 
 export function listKitchenDishes(
@@ -297,11 +316,17 @@ export function registerAccount(body: {
   phone: string;
   email: string;
   otp: string;
+  termsAccepted: true;
+  termsVersion: string;
 }): Promise<AuthResponse> {
   return apiRequest<AuthResponse>("/auth/register", {
     method: "POST",
     body,
   });
+}
+
+export function getCustomerTermsVersion(): Promise<{ termsVersion: string }> {
+  return apiRequest<{ termsVersion: string }>("/auth/customer-terms-version");
 }
 
 export function loginAccount(body: {
@@ -441,6 +466,7 @@ export type CartItem = {
   lineTotal: number;
   categoryCode: string | null;
   isAvailable: boolean;
+  imageUrl?: string | null;
 };
 
 export type Cart = {
@@ -517,6 +543,15 @@ export type OrderItem = {
   lineTotal: number;
 };
 
+export type OrderPaymentMethod =
+  | "cash_on_delivery"
+  | "phonepe"
+  | "google_pay"
+  | "paytm"
+  | "upi"
+  | "net_banking"
+  | "card";
+
 export type Order = {
   id: string;
   orderNumber: string;
@@ -524,6 +559,7 @@ export type Order = {
   kitchenName: string | null;
   status: OrderStatus;
   paymentStatus: PaymentStatus;
+  paymentMethod: OrderPaymentMethod | null;
   collectorName: string;
   collectorPhone: string;
   collectionPoint: string | null;
@@ -554,6 +590,7 @@ export type OrderListItem = {
   kitchenName: string | null;
   status: OrderStatus;
   paymentStatus: PaymentStatus;
+  paymentMethod: OrderPaymentMethod | null;
   total: number;
   currency: string;
   itemCount: number;
@@ -563,6 +600,8 @@ export type OrderListItem = {
   pickupTime: string | null;
   createdAt: string;
 };
+
+export type CheckoutPaymentMethod = "cash_on_delivery" | "cashfree";
 
 export function createOrder(body: {
   idempotencyKey: string;
@@ -579,6 +618,7 @@ export function createOrder(body: {
   busNumber?: string;
   seatNumber?: string;
   kitchenId?: string;
+  paymentMethod?: CheckoutPaymentMethod;
 }): Promise<Order> {
   return apiRequest<Order>("/orders", {
     method: "POST",
@@ -853,8 +893,123 @@ export function reviewAdminDeliveryPartnerApplication(
 }
 
 export type AdminSession = {
-  role: "admin";
+  roleCodes: string[];
+  permissions: string[];
   profile: AuthProfile;
+};
+
+export type AdminAuditCategory =
+  | "all"
+  | "login_security"
+  | "user_management"
+  | "order_activities";
+
+export type AdminAuditStatus = "success" | "failed";
+
+export type AdminAuditLogItem = {
+  id: string;
+  actorProfileId: string | null;
+  adminName: string | null;
+  action: string;
+  module: string;
+  description: string;
+  occurredAt: string;
+  status: AdminAuditStatus;
+};
+
+export type AdminAuditLogsResponse = {
+  items: AdminAuditLogItem[];
+  page: number;
+  pageSize: number;
+  total: number;
+  kpis: {
+    totalActivities: number;
+    loginActivities: number;
+    updateActivities: number;
+    failedActions: number;
+  };
+};
+
+export type AdminAuditLogsQuery = {
+  category: AdminAuditCategory;
+  adminName?: string;
+  activity?: string;
+  module?: string;
+  status?: AdminAuditStatus;
+  from?: string;
+  to?: string;
+  page: number;
+  pageSize: number;
+};
+
+export type AdminNotificationCategory =
+  | "orders"
+  | "home_chefs"
+  | "delivery_partners"
+  | "customers"
+  | "payment"
+  | "system_updates";
+
+export type AdminNotificationPriority = "normal" | "important";
+export type AdminNotificationReadStatus = "read" | "unread";
+
+export type AdminNotificationRecipient = {
+  id: string;
+  name: string | null;
+  roleCodes: string[];
+};
+
+export type AdminNotification = {
+  id: string;
+  title: string;
+  description: string;
+  category: AdminNotificationCategory | null;
+  sourceCategory:
+    | "order_updates"
+    | "offers_promotions"
+    | "nearby_home_cooks"
+    | "general_updates";
+  priority: AdminNotificationPriority;
+  iconType: string | null;
+  actionUrl: string | null;
+  metadata: Record<string, unknown>;
+  isRead: boolean;
+  readAt: string | null;
+  createdAt: string;
+  archivedAt: string | null;
+  recipient: AdminNotificationRecipient;
+};
+
+export type AdminNotificationsKpis = {
+  total: number;
+  unread: number;
+  read: number;
+  important: number;
+};
+
+export type AdminNotificationsResponse = {
+  items: AdminNotification[];
+  page: number;
+  pageSize: number;
+  total: number;
+  kpis: AdminNotificationsKpis;
+};
+
+export type AdminNotificationsQuery = {
+  category?: "all" | AdminNotificationCategory;
+  readStatus?: AdminNotificationReadStatus;
+  priority?: AdminNotificationPriority;
+  search?: string;
+  from?: string;
+  to?: string;
+  page: number;
+  pageSize: number;
+};
+
+export type AdminNotificationArchiveResult = {
+  id: string;
+  archived: true;
+  archivedAt: string;
 };
 
 export type AdminOrderStatusCounts = {
@@ -926,6 +1081,213 @@ export function getAdminSession(signal?: AbortSignal): Promise<AdminSession> {
   });
 }
 
+export function listAdminAuditLogs(
+  query: AdminAuditLogsQuery,
+  signal?: AbortSignal,
+): Promise<AdminAuditLogsResponse> {
+  const params = new URLSearchParams();
+  params.set("category", query.category);
+  params.set("page", String(query.page));
+  params.set("pageSize", String(query.pageSize));
+  for (const key of ["adminName", "activity", "module", "status", "from", "to"] as const) {
+    const value = query[key];
+    if (value) params.set(key, value);
+  }
+  return apiRequest<AdminAuditLogsResponse>(
+    `/admin/audit-logs?${params.toString()}`,
+    { method: "GET", auth: true, signal },
+  );
+}
+
+export function listAdminNotifications(
+  query: AdminNotificationsQuery,
+  signal?: AbortSignal,
+): Promise<AdminNotificationsResponse> {
+  const params = new URLSearchParams();
+  params.set("page", String(query.page));
+  params.set("pageSize", String(query.pageSize));
+  for (const key of [
+    "category",
+    "readStatus",
+    "priority",
+    "search",
+    "from",
+    "to",
+  ] as const) {
+    const value = query[key];
+    if (value) params.set(key, value);
+  }
+  return apiRequest<AdminNotificationsResponse>(
+    `/admin/notifications?${params.toString()}`,
+    { method: "GET", auth: true, signal },
+  );
+}
+
+export function getAdminNotification(
+  notificationId: string,
+  signal?: AbortSignal,
+): Promise<AdminNotification> {
+  return apiRequest<AdminNotification>(
+    `/admin/notifications/${encodeURIComponent(notificationId)}`,
+    { method: "GET", auth: true, signal },
+  );
+}
+
+export function markAdminNotificationRead(
+  notificationId: string,
+): Promise<AdminNotification> {
+  return apiRequest<AdminNotification>(
+    `/admin/notifications/${encodeURIComponent(notificationId)}/read`,
+    { method: "PATCH", auth: true },
+  );
+}
+
+export function archiveAdminNotification(
+  notificationId: string,
+): Promise<AdminNotificationArchiveResult> {
+  return apiRequest<AdminNotificationArchiveResult>(
+    `/admin/notifications/${encodeURIComponent(notificationId)}`,
+    { method: "DELETE", auth: true },
+  );
+}
+
+export type AdminGeneralSettings = {
+  websiteName: string | null;
+  businessEmail: string | null;
+  contactNumber: string | null;
+  businessAddress: string | null;
+  updatedAt: string | null;
+};
+
+export type AdminAccountSettings = {
+  id: string;
+  fullName: string | null;
+  email: string | null;
+  mobileNumber: string | null;
+};
+
+export type AdminNotificationPreferences = {
+  newOrderNotifications: boolean;
+  homeChefUpdates: boolean;
+  deliveryPartnerUpdates: boolean;
+  paymentUpdates: boolean;
+  customerUpdates: boolean;
+  complaintsSupport: boolean;
+  promotions: boolean;
+  systemUpdates: boolean;
+  updatedAt: string | null;
+};
+
+export type AdminDeliveryPreferences = {
+  inAppNotifications: boolean;
+  desktopBrowserNotifications: boolean;
+  mobilePushNotifications: boolean;
+  emailNotifications: boolean;
+  updatedAt: string | null;
+};
+
+export type AdminSettingsAuditOutcome =
+  | "persisted"
+  | "not-persisted"
+  | "unknown";
+
+export type AdminSettingsUpdate<T> = {
+  settings: T;
+  auditOutcome: AdminSettingsAuditOutcome;
+};
+
+function updateAdminSettings<T>(
+  path: string,
+  body: object,
+): Promise<AdminSettingsUpdate<T>> {
+  let auditOutcome: AdminSettingsAuditOutcome = "unknown";
+  return apiRequest<T>(path, {
+    method: "PATCH",
+    auth: true,
+    body,
+    onResponse: (response) => {
+      const outcome = response.headers.get("X-Admin-Audit-Outcome");
+      if (outcome === "persisted" || outcome === "not-persisted") {
+        auditOutcome = outcome;
+      }
+    },
+  }).then((settings) => ({ settings, auditOutcome }));
+}
+
+export function getAdminGeneralSettings(
+  signal?: AbortSignal,
+): Promise<AdminGeneralSettings> {
+  return apiRequest<AdminGeneralSettings>("/admin/settings/general", {
+    method: "GET",
+    auth: true,
+    signal,
+  });
+}
+
+export function updateAdminGeneralSettings(
+  body: Partial<Omit<AdminGeneralSettings, "updatedAt">>,
+): Promise<AdminSettingsUpdate<AdminGeneralSettings>> {
+  return updateAdminSettings<AdminGeneralSettings>(
+    "/admin/settings/general",
+    body,
+  );
+}
+
+export function getAdminAccountSettings(
+  signal?: AbortSignal,
+): Promise<AdminAccountSettings> {
+  return apiRequest<AdminAccountSettings>("/admin/settings/account", {
+    method: "GET",
+    auth: true,
+    signal,
+  });
+}
+
+export function updateAdminAccountName(
+  fullName: string,
+): Promise<AdminSettingsUpdate<AdminAccountSettings>> {
+  return updateAdminSettings<AdminAccountSettings>(
+    "/admin/settings/account",
+    { fullName },
+  );
+}
+
+export function getAdminNotificationPreferences(
+  signal?: AbortSignal,
+): Promise<AdminNotificationPreferences> {
+  return apiRequest<AdminNotificationPreferences>(
+    "/admin/settings/notification-preferences",
+    { method: "GET", auth: true, signal },
+  );
+}
+
+export function updateAdminNotificationPreferences(
+  body: Partial<Omit<AdminNotificationPreferences, "updatedAt">>,
+): Promise<AdminSettingsUpdate<AdminNotificationPreferences>> {
+  return updateAdminSettings<AdminNotificationPreferences>(
+    "/admin/settings/notification-preferences",
+    body,
+  );
+}
+
+export function getAdminDeliveryPreferences(
+  signal?: AbortSignal,
+): Promise<AdminDeliveryPreferences> {
+  return apiRequest<AdminDeliveryPreferences>(
+    "/admin/settings/delivery-preferences",
+    { method: "GET", auth: true, signal },
+  );
+}
+
+export function updateAdminDeliveryPreferences(
+  body: Partial<Omit<AdminDeliveryPreferences, "updatedAt">>,
+): Promise<AdminSettingsUpdate<AdminDeliveryPreferences>> {
+  return updateAdminSettings<AdminDeliveryPreferences>(
+    "/admin/settings/delivery-preferences",
+    body,
+  );
+}
+
 export function getAdminDashboard(signal?: AbortSignal): Promise<AdminDashboard> {
   return apiRequest<AdminDashboard>("/admin/dashboard", {
     method: "GET",
@@ -946,10 +1308,25 @@ export type AdminKitchenListItem = {
   hasMenu: boolean;
   isVegetarian: boolean | null;
   rating: number | null;
+  adminRating: number | null;
   reviewCount: number;
   fromPrice: number | null;
   photoUrl: string | null;
   createdAt: string;
+  tagline: string | null;
+  description: string | null;
+  foodCategories: string[];
+  availabilityStart: string | null;
+  availabilityEnd: string | null;
+  isActive: boolean;
+  archivedAt: string | null;
+  alreadyCreated?: boolean;
+};
+
+export type AdminKitchenStatus = {
+  id: string;
+  isActive: boolean;
+  archivedAt: string | null;
 };
 
 export type AdminKitchenListResponse = {
@@ -990,18 +1367,50 @@ export function listAdminKitchens(
   );
 }
 
+export function setAdminKitchenActive(
+  kitchenId: string,
+  isActive: boolean,
+  signal?: AbortSignal,
+): Promise<AdminKitchenStatus> {
+  return apiRequest<AdminKitchenStatus>(
+    `/admin/kitchens/${encodeURIComponent(kitchenId)}/status`,
+    {
+      method: "PATCH",
+      auth: true,
+      body: { isActive },
+      signal,
+    },
+  );
+}
+
 export type AdminCookOfferType = "meals-snacks" | "snacks";
+
+export type CreateAdminKitchenMealBody = {
+  name: string;
+  description?: string;
+  price: number;
+  categoryCode: "meals" | "breakfast" | "snacks";
+  isVegetarian: boolean;
+  /** Server-issued upload token for a photo uploaded via /admin/kitchens/upload-photo. */
+  photoUploadToken?: string;
+};
 
 export type CreateAdminKitchenBody = {
   kitchenName: string;
   chefName: string;
   tagline?: string;
+  description?: string;
   blurb?: string;
   offerLabel?: string;
   offerType?: AdminCookOfferType;
   fromPrice?: number;
-  photoUrl?: string;
+  /** Server-issued upload token for a photo uploaded via /admin/kitchens/upload-photo. */
+  photoUploadToken?: string;
   isVegetarian?: boolean | null;
+  foodCategories?: string[];
+  availabilityStart?: string;
+  availabilityEnd?: string;
+  meals?: CreateAdminKitchenMealBody[];
 };
 
 export function createAdminKitchen(
@@ -1016,10 +1425,50 @@ export function createAdminKitchen(
   });
 }
 
+export type UpdateAdminKitchenBody = {
+  adminRating: number | null;
+  /** Server-issued token from /admin/kitchens/upload-photo. */
+  photoUploadToken?: string;
+};
+
+export function updateAdminKitchen(
+  kitchenId: string,
+  body: UpdateAdminKitchenBody,
+  signal?: AbortSignal,
+): Promise<AdminKitchenListItem> {
+  return apiRequest<AdminKitchenListItem>(
+    `/admin/kitchens/${encodeURIComponent(kitchenId)}`,
+    {
+      method: "PATCH",
+      auth: true,
+      body,
+      signal,
+    },
+  );
+}
+
+export type DeleteAdminKitchenResponse = {
+  action: "archived" | "deleted";
+  kitchenId: string;
+  kitchenName: string;
+};
+
+export function deleteAdminKitchen(
+  kitchenId: string,
+  signal?: AbortSignal,
+): Promise<DeleteAdminKitchenResponse> {
+  return apiRequest<DeleteAdminKitchenResponse>(
+    `/admin/kitchens/${encodeURIComponent(kitchenId)}`,
+    { method: "DELETE", auth: true, signal },
+  );
+}
+
 export type AdminKitchenPhotoUploadResult = {
   photoUrl: string;
   storagePath: string;
   bucket: string;
+  uploadToken: string;
+  expiresAt: string;
 };
 
 /**
@@ -1068,6 +1517,73 @@ export async function uploadAdminKitchenPhoto(
   }
 
   return (await response.json()) as AdminKitchenPhotoUploadResult;
+}
+
+export type AdminKitchenPhotoCleanupOutcome =
+  | "cleaned"
+  | "retryable"
+  | "unknown";
+
+export type AdminKitchenPhotoCleanupResult = {
+  cleaned: boolean;
+  retryable?: boolean;
+  /**
+   * cleaned: backend confirmed deletion/absence.
+   * retryable: backend confirmed cleanup intent is durably recorded but storage deletion is not confirmed.
+   * unknown: request failed before a server response was received; do not assume cleanup intent was recorded.
+   */
+  outcome: AdminKitchenPhotoCleanupOutcome;
+};
+
+export type AdminKitchenPhotoCleanupRetryResult = {
+  recovered: number;
+  processed: number;
+  cleaned: number;
+  retryableFailures: number;
+  items: Array<{ storagePath: string; status: "cleaned" | "retryable" }>;
+};
+
+export async function cleanupAdminKitchenPhoto(
+  uploadToken: string,
+  signal?: AbortSignal,
+): Promise<AdminKitchenPhotoCleanupResult> {
+  try {
+    const result = await apiRequest<{ cleaned: boolean; retryable?: boolean }>(
+      "/admin/kitchens/upload-photo/cleanup",
+      {
+        method: "POST",
+        auth: true,
+        body: { uploadToken },
+        signal,
+      },
+    );
+    if (result.cleaned) {
+      return { cleaned: true, outcome: "cleaned" };
+    }
+    return {
+      cleaned: false,
+      retryable: result.retryable !== false,
+      outcome: "retryable",
+    };
+  } catch (error) {
+    // Distinguish network/pre-response failures (unknown) from server-confirmed
+    // retryable cleanup. Any HTTP error response means the server was reached, but
+    // this helper cannot prove intent was durably recorded from that error alone.
+    if (error instanceof ApiError && error.status === 0) {
+      return { cleaned: false, retryable: true, outcome: "unknown" };
+    }
+    return { cleaned: false, retryable: true, outcome: "unknown" };
+  }
+}
+
+/** Protected/manual retry for durable pending cleanup records (admin-only). */
+export function retryPendingAdminKitchenPhotoCleanup(
+  signal?: AbortSignal,
+): Promise<AdminKitchenPhotoCleanupRetryResult> {
+  return apiRequest<AdminKitchenPhotoCleanupRetryResult>(
+    "/admin/kitchens/upload-photo/retry-pending-cleanup",
+    { method: "POST", auth: true, signal },
+  );
 }
 
 /** Food / Menu Phase 1 */
@@ -1583,6 +2099,16 @@ export type AdminOrderStatus =
 
 export type AdminPaymentStatus = "pending" | "paid" | "failed" | "refunded";
 
+export type AdminPaymentMethodFilter =
+  | "cash_on_delivery"
+  | "phonepe"
+  | "google_pay"
+  | "paytm"
+  | "upi"
+  | "net_banking"
+  | "card"
+  | "unknown";
+
 export type AdminOrderSortField =
   | "created_at"
   | "updated_at"
@@ -1622,6 +2148,7 @@ export type AdminOrderListItem = {
   /** Waiting-time priority; null for completed/cancelled. */
   priority: AdminOrderPriority | null;
   paymentProvider: "cashfree" | null;
+  paymentMethod: string | null;
   total: number;
   currency: string;
   collectorName: string;
@@ -1643,6 +2170,10 @@ export type AdminOrderDetail = {
   paymentStatus: AdminPaymentStatus;
   priority: AdminOrderPriority | null;
   paymentProvider: "cashfree" | null;
+  paymentMethod: string | null;
+  paymentCollectedAt: string | null;
+  paymentCollectedBy: string | null;
+  paymentCollectionSource: "rider" | "admin" | null;
   collectorName: string;
   collectorPhone: string;
   collectionPoint: string | null;
@@ -1687,6 +2218,7 @@ export type AdminOrderListParams = {
   busNumber?: string;
   status?: AdminOrderStatus;
   paymentStatus?: AdminPaymentStatus;
+  paymentMethod?: AdminPaymentMethodFilter;
   from?: string;
   to?: string;
   /** Orders with no active delivery partner assignment. */
@@ -1707,6 +2239,7 @@ export function listAdminOrders(
   if (params.busNumber?.trim()) search.set("busNumber", params.busNumber.trim());
   if (params.status) search.set("status", params.status);
   if (params.paymentStatus) search.set("paymentStatus", params.paymentStatus);
+  if (params.paymentMethod) search.set("paymentMethod", params.paymentMethod);
   if (params.from) search.set("from", params.from);
   if (params.to) search.set("to", params.to);
   if (params.unassigned === true) search.set("unassigned", "true");
@@ -1728,6 +2261,191 @@ export function getAdminOrder(
   return apiRequest<AdminOrderDetail>(
     `/admin/orders/${encodeURIComponent(orderId)}`,
     { method: "GET", auth: true, signal },
+  );
+}
+
+export function confirmAdminCodCollection(
+  orderId: string,
+): Promise<Record<string, unknown>> {
+  return apiRequest<Record<string, unknown>>(
+    `/admin/orders/${encodeURIComponent(orderId)}/collect-cod`,
+    { method: "POST", auth: true },
+  );
+}
+
+export type AdminOrderCompletion = {
+  orderId: string;
+  status: "completed";
+  completedAt: string | null;
+  completedBy: string | null;
+  alreadyCompleted: boolean;
+};
+
+export function completeAdminOrder(
+  orderId: string,
+): Promise<AdminOrderCompletion> {
+  return apiRequest<AdminOrderCompletion>(
+    `/admin/orders/${encodeURIComponent(orderId)}/complete`,
+    { method: "POST", auth: true },
+  );
+}
+
+export type AdminPromotionStatus =
+  | "active"
+  | "scheduled"
+  | "expired"
+  | "draft"
+  | "archived";
+
+export type AdminPromotion = {
+  id: string;
+  name: string;
+  description: string | null;
+  promotionType: "coupon" | "automatic";
+  couponCode: string | null;
+  couponCodeHistory: Array<{
+    code: string;
+    createdAt: string;
+    retiredAt: string | null;
+  }>;
+  discountType: "percentage" | "fixed_amount";
+  discountValue: number;
+  maximumDiscountCap: number | null;
+  targetAudience: "all" | "new" | "existing";
+  startsAt: string;
+  endsAt: string;
+  isEnabled: boolean;
+  overallUsageLimit: number | null;
+  perCustomerUsageLimit: number | null;
+  archivedAt: string | null;
+  status: AdminPromotionStatus;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type AdminPromotionInput = Pick<
+  AdminPromotion,
+  | "name"
+  | "description"
+  | "promotionType"
+  | "couponCode"
+  | "discountType"
+  | "discountValue"
+  | "maximumDiscountCap"
+  | "targetAudience"
+  | "startsAt"
+  | "endsAt"
+  | "isEnabled"
+  | "overallUsageLimit"
+  | "perCustomerUsageLimit"
+>;
+
+export type AdminPromotionListParams = {
+  search?: string;
+  status?: "all" | AdminPromotionStatus;
+  promotionType?: AdminPromotion["promotionType"];
+  discountType?: AdminPromotion["discountType"];
+  targetAudience?: AdminPromotion["targetAudience"];
+  includeArchived?: boolean;
+  page?: number;
+  pageSize?: number;
+};
+
+export type AdminPromotionListResponse = {
+  items: AdminPromotion[];
+  page: number;
+  pageSize: number;
+  total: number;
+  totalPages: number;
+};
+
+export type AdminPromotionMetrics = {
+  total: number;
+  active: number;
+  scheduled: number;
+  expired: number;
+};
+
+function adminPromotionSearchParams(
+  params: AdminPromotionListParams,
+): string {
+  const search = new URLSearchParams();
+  if (params.search?.trim()) search.set("search", params.search.trim());
+  if (params.status) search.set("status", params.status);
+  if (params.promotionType) search.set("promotionType", params.promotionType);
+  if (params.discountType) search.set("discountType", params.discountType);
+  if (params.targetAudience) search.set("targetAudience", params.targetAudience);
+  if (params.includeArchived) search.set("includeArchived", "true");
+  if (params.page != null) search.set("page", String(params.page));
+  if (params.pageSize != null) search.set("pageSize", String(params.pageSize));
+  return search.toString();
+}
+
+export function getAdminPromotionMetrics(
+  signal?: AbortSignal,
+): Promise<AdminPromotionMetrics> {
+  return apiRequest<AdminPromotionMetrics>("/admin/promotions/metrics", {
+    method: "GET",
+    auth: true,
+    signal,
+  });
+}
+
+export function listAdminPromotions(
+  params: AdminPromotionListParams = {},
+  signal?: AbortSignal,
+): Promise<AdminPromotionListResponse> {
+  const query = adminPromotionSearchParams(params);
+  return apiRequest<AdminPromotionListResponse>(
+    `/admin/promotions${query ? `?${query}` : ""}`,
+    { method: "GET", auth: true, signal },
+  );
+}
+
+export function createAdminPromotion(
+  input: AdminPromotionInput,
+): Promise<AdminPromotion> {
+  return apiRequest<AdminPromotion>("/admin/promotions", {
+    method: "POST",
+    body: input,
+    auth: true,
+  });
+}
+
+export function updateAdminPromotion(
+  promotionId: string,
+  input: Partial<AdminPromotionInput>,
+): Promise<AdminPromotion> {
+  return apiRequest<AdminPromotion>(
+    `/admin/promotions/${encodeURIComponent(promotionId)}`,
+    { method: "PATCH", body: input, auth: true },
+  );
+}
+
+export function enableAdminPromotion(
+  promotionId: string,
+): Promise<AdminPromotion> {
+  return apiRequest<AdminPromotion>(
+    `/admin/promotions/${encodeURIComponent(promotionId)}/enable`,
+    { method: "POST", auth: true },
+  );
+}
+
+export function disableAdminPromotion(
+  promotionId: string,
+): Promise<AdminPromotion> {
+  return apiRequest<AdminPromotion>(
+    `/admin/promotions/${encodeURIComponent(promotionId)}/disable`,
+    { method: "POST", auth: true },
+  );
+}
+
+export function archiveAdminPromotion(
+  promotionId: string,
+): Promise<AdminPromotion> {
+  return apiRequest<AdminPromotion>(
+    `/admin/promotions/${encodeURIComponent(promotionId)}/archive`,
+    { method: "POST", auth: true },
   );
 }
 
@@ -2127,6 +2845,9 @@ export type DeliveryAssignedOrder = {
   orderId: string;
   orderNumber: string;
   orderStatus: string;
+  paymentStatus: "pending" | "paid" | "failed" | "refunded" | string;
+  paymentMethod: string | null;
+  paymentCollectedAt: string | null;
   pickupStopName: string | null;
   assignedAt: string;
 };
@@ -2139,6 +2860,33 @@ export function listDeliveryAssignedOrders(
     auth: true,
     signal,
   });
+}
+
+export function confirmDeliveryCodCollection(
+  orderId: string,
+): Promise<Record<string, unknown>> {
+  return apiRequest<Record<string, unknown>>(
+    `/delivery/orders/${encodeURIComponent(orderId)}/collect-cod`,
+    { method: "POST", auth: true },
+  );
+}
+
+export type DeliveryCompletion = {
+  orderId: string;
+  assignmentId: string;
+  status: "completed";
+  completedAt: string | null;
+  completedBy: string | null;
+  alreadyCompleted: boolean;
+};
+
+export function completeDeliveryOrder(
+  orderId: string,
+): Promise<DeliveryCompletion> {
+  return apiRequest<DeliveryCompletion>(
+    `/delivery/orders/${encodeURIComponent(orderId)}/complete`,
+    { method: "POST", auth: true },
+  );
 }
 
 export function getDeliveryTrackingActive(
@@ -2533,4 +3281,312 @@ export function searchAdminSupportLocations(
     auth: true,
     signal,
   });
+}
+
+export type AdminReviewType = "food" | "home_chef" | "rider";
+export type AdminReviewAction = "hide" | "unhide" | "delete";
+export type AdminReviewStatus = "open" | "resolved" | "dismissed";
+
+export type AdminReviewRecord = {
+  id: string;
+  review_type: AdminReviewType | null;
+  target_type: string;
+  order_id: string | null;
+  assignment_id: string | null;
+  kitchen_id: string | null;
+  delivery_partner_id: string | null;
+  author_profile_id: string | null;
+  author_display_name: string;
+  rating: number | string;
+  body: string | null;
+  reviewed_at: string;
+  is_hidden: boolean;
+  hidden_at: string | null;
+  hidden_by: string | null;
+  deleted_at: string | null;
+  deleted_by: string | null;
+  created_at: string;
+};
+
+export type AdminReviewListResponse = {
+  items: AdminReviewRecord[];
+  pageSize: number;
+  nextCursor: string | null;
+  hasMore: boolean;
+};
+
+export type AdminReviewReportListResponse = {
+  items: AdminReviewReport[];
+  page: number;
+  pageSize: number;
+  total: number;
+};
+
+export type AdminReviewReport = {
+  id: string;
+  review_id: string;
+  reporter_profile_id: string;
+  reason: string;
+  status: AdminReviewStatus;
+  created_at: string;
+  updated_at: string;
+};
+
+export type AdminReviewCustomerContext = {
+  id: string;
+  fullName: string | null;
+  createdAt: string;
+  orderSummary: {
+    totalOrders: number;
+    completedOrders: number;
+  };
+};
+
+export type AdminReviewOrderContext = {
+  orderNumber: string;
+  status: string;
+  createdAt: string;
+  itemCount: number;
+};
+
+export type AdminReviewModerationEvent = {
+  id: string;
+  review_id: string;
+  report_id: string | null;
+  actor_profile_id: string | null;
+  actor_kind: "customer" | "admin" | "system";
+  action: string;
+  note: string | null;
+  created_at: string;
+};
+
+export function listAdminReviews(
+  params: { pageSize?: number; cursor?: string } = {},
+  signal?: AbortSignal,
+): Promise<AdminReviewListResponse> {
+  const search = new URLSearchParams();
+  if (params.pageSize != null) search.set("pageSize", String(params.pageSize));
+  if (params.cursor) search.set("cursor", params.cursor);
+  const qs = search.toString();
+  return apiRequest<AdminReviewListResponse>(
+    `/admin/reviews${qs ? `?${qs}` : ""}`,
+    { method: "GET", auth: true, signal },
+  );
+}
+
+export function listAdminReviewReports(
+  params: {
+    status?: AdminReviewStatus;
+    page?: number;
+    pageSize?: number;
+  } = {},
+  signal?: AbortSignal,
+): Promise<AdminReviewReportListResponse> {
+  const search = new URLSearchParams();
+  if (params.status) search.set("status", params.status);
+  if (params.page != null) search.set("page", String(params.page));
+  if (params.pageSize != null) search.set("pageSize", String(params.pageSize));
+  const qs = search.toString();
+  return apiRequest<AdminReviewReportListResponse>(
+    `/admin/reviews/reports${qs ? `?${qs}` : ""}`,
+    { method: "GET", auth: true, signal },
+  );
+}
+
+export function getAdminReviewCustomerContext(
+  customerId: string,
+  signal?: AbortSignal,
+): Promise<AdminReviewCustomerContext> {
+  return apiRequest(
+    `/admin/reviews/context/customers/${encodeURIComponent(customerId)}`,
+    { method: "GET", auth: true, signal },
+  );
+}
+
+export function getAdminReviewOrderContext(
+  orderId: string,
+  signal?: AbortSignal,
+): Promise<AdminReviewOrderContext> {
+  return apiRequest(
+    `/admin/reviews/context/orders/${encodeURIComponent(orderId)}`,
+    { method: "GET", auth: true, signal },
+  );
+}
+
+export function listAdminReviewHistory(
+  reviewId: string,
+  signal?: AbortSignal,
+): Promise<AdminReviewModerationEvent[]> {
+  return apiRequest<AdminReviewModerationEvent[]>(
+    `/admin/reviews/${encodeURIComponent(reviewId)}/history`,
+    { method: "GET", auth: true, signal },
+  );
+}
+
+export function moderateAdminReview(
+  reviewId: string,
+  action: AdminReviewAction,
+  note?: string,
+): Promise<{ id: string; hidden: boolean; deleted: boolean }> {
+  return apiRequest(
+    `/admin/reviews/${encodeURIComponent(reviewId)}/moderation`,
+    {
+      method: "PATCH",
+      auth: true,
+      body: { action, ...(note?.trim() ? { note: note.trim() } : {}) },
+    },
+  );
+}
+
+export function updateAdminReviewReport(
+  reportId: string,
+  status: Exclude<AdminReviewStatus, "open">,
+  note?: string,
+): Promise<{ id: string; status: AdminReviewStatus }> {
+  return apiRequest(
+    `/admin/reviews/reports/${encodeURIComponent(reportId)}`,
+    {
+      method: "PATCH",
+      auth: true,
+      body: { status, ...(note?.trim() ? { note: note.trim() } : {}) },
+    },
+  );
+}
+
+export type AdminUserRole = {
+  code: "admin" | "cook" | "delivery_partner" | "customer";
+  label: string;
+};
+
+export type AdminUserListItem = {
+  id: string;
+  fullName: string | null;
+  email: string | null;
+  phone: string | null;
+  createdAt: string;
+  roles: AdminUserRole[];
+};
+
+export type AdminUserListResponse = {
+  items: AdminUserListItem[];
+  page: number;
+  pageSize: number;
+  total: number;
+};
+
+export type AdminPermissionSubmodule = {
+  code: string;
+  label: string;
+};
+
+export type AdminPermissionModule = {
+  code: string;
+  label: string;
+  submodules: AdminPermissionSubmodule[];
+};
+
+export type AdminRolePermission = {
+  code: AdminUserRole["code"];
+  label: string;
+  protected: boolean;
+  permissionCodes: string[];
+};
+
+export type AdminRolePermissionsResponse = {
+  modules: AdminPermissionModule[];
+  customerPermissionsAvailable: boolean;
+  roles: AdminRolePermission[];
+};
+
+export type AdminAccessChange = {
+  id: string;
+  change_type:
+    | "role_assigned"
+    | "role_revoked"
+    | "permission_granted"
+    | "permission_revoked";
+  actor_profile_id: string | null;
+  target_profile_id: string | null;
+  role_code: AdminUserRole["code"];
+  permission_code: string | null;
+  previous_granted: boolean | null;
+  new_granted: boolean | null;
+  created_at: string;
+};
+
+export function listAdminUsers(
+  params: { page?: number; pageSize?: number } = {},
+  signal?: AbortSignal,
+): Promise<AdminUserListResponse> {
+  const search = new URLSearchParams();
+  if (params.page != null) search.set("page", String(params.page));
+  if (params.pageSize != null) search.set("pageSize", String(params.pageSize));
+  const query = search.toString();
+  return apiRequest<AdminUserListResponse>(
+    `/admin/users${query ? `?${query}` : ""}`,
+    { method: "GET", auth: true, signal },
+  );
+}
+
+export function createAdminUser(input: {
+  email: string;
+  phone: string;
+  password: string;
+  roleCode: Exclude<AdminUserRole["code"], "admin">;
+}): Promise<{
+  id: string;
+  email: string;
+  phone: string;
+  role: AdminUserRole;
+}> {
+  return apiRequest("/admin/users", {
+    method: "POST",
+    auth: true,
+    body: input,
+  });
+}
+
+export function assignAdminUserRole(
+  profileId: string,
+  roleCode: Exclude<AdminUserRole["code"], "admin">,
+): Promise<{ assigned: boolean; roleCode: string }> {
+  return apiRequest(`/admin/users/${encodeURIComponent(profileId)}/role`, {
+    method: "POST",
+    auth: true,
+    body: { roleCode },
+  });
+}
+
+export function getAdminRolePermissions(
+  signal?: AbortSignal,
+): Promise<AdminRolePermissionsResponse> {
+  return apiRequest<AdminRolePermissionsResponse>("/admin/roles/permissions", {
+    method: "GET",
+    auth: true,
+    signal,
+  });
+}
+
+export function saveAdminRolePermissions(
+  roleCode: Exclude<AdminUserRole["code"], "admin">,
+  permissionCodes: string[],
+): Promise<{ roleCode: string; changedPermissions: number }> {
+  return apiRequest(
+    `/admin/roles/${encodeURIComponent(roleCode)}/permissions`,
+    {
+      method: "PUT",
+      auth: true,
+      body: { permissionCodes },
+    },
+  );
+}
+
+export function listAdminPermissionHistory(
+  roleCode: AdminUserRole["code"],
+  signal?: AbortSignal,
+): Promise<AdminAccessChange[]> {
+  return apiRequest<AdminAccessChange[]>(
+    `/admin/roles/${encodeURIComponent(roleCode)}/permissions/history`,
+    { method: "GET", auth: true, signal },
+  );
 }

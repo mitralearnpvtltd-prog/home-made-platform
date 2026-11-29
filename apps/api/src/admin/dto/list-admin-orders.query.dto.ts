@@ -32,6 +32,19 @@ export const ADMIN_PAYMENT_STATUSES = [
 
 export type AdminPaymentStatus = (typeof ADMIN_PAYMENT_STATUSES)[number];
 
+export const ADMIN_PAYMENT_METHODS = [
+  'cash_on_delivery',
+  'phonepe',
+  'google_pay',
+  'paytm',
+  'upi',
+  'net_banking',
+  'card',
+  'unknown',
+] as const;
+
+export type AdminPaymentMethodFilter = (typeof ADMIN_PAYMENT_METHODS)[number];
+
 export const ADMIN_ORDER_SORT_FIELDS = [
   'created_at',
   'updated_at',
@@ -116,6 +129,13 @@ export class ListAdminOrdersQueryDto {
     message: `paymentStatus must be one of: ${ADMIN_PAYMENT_STATUSES.join(', ')}`,
   })
   paymentStatus?: AdminPaymentStatus;
+
+  @IsOptional()
+  @Transform(trimOptionalString)
+  @IsIn(ADMIN_PAYMENT_METHODS, {
+    message: `paymentMethod must be one of: ${ADMIN_PAYMENT_METHODS.join(', ')}`,
+  })
+  paymentMethod?: AdminPaymentMethodFilter;
 
   @IsOptional()
   @Transform(trimOptionalString)

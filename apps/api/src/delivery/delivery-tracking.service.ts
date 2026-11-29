@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   ForbiddenException,
   Inject,
   Injectable,
@@ -54,6 +55,9 @@ export type PartnerAssignedOrderDto = {
   orderId: string;
   orderNumber: string;
   orderStatus: string;
+  paymentStatus: string;
+  paymentMethod: string | null;
+  paymentCollectedAt: string | null;
   pickupStopName: string | null;
   assignedAt: string;
 };
@@ -62,6 +66,9 @@ type AssignedOrderEmbed = {
   id: string;
   order_number: string;
   status: string;
+  payment_status: string;
+  payment_method: string | null;
+  payment_collected_at: string | null;
   pickup_stop_name: string | null;
 };
 
@@ -102,6 +109,9 @@ export class DeliveryTrackingService {
           id,
           order_number,
           status,
+          payment_status,
+          payment_method,
+          payment_collected_at,
           pickup_stop_name
         )
       `,
@@ -129,6 +139,9 @@ export class DeliveryTrackingService {
           orderId: order.id,
           orderNumber: order.order_number,
           orderStatus: order.status,
+          paymentStatus: order.payment_status,
+          paymentMethod: order.payment_method ?? null,
+          paymentCollectedAt: order.payment_collected_at ?? null,
           pickupStopName: stop,
           assignedAt: row.assigned_at,
         },
@@ -472,6 +485,56 @@ export class DeliveryTrackingService {
       );
     }
     return session;
+  }
+
+  async confirmCodCollection(
+    userId: string,
+    orderId: string,
+  ): Promise<Record<string, unknown>> {
+    const supabase = this.requireAdmin();
+    await this.requireActivePartnerForUser(supabase, userId);
+    const { data, error } = await supabase.rpc('order_confirm_cod_collection', {
+      p_order_id: orderId,
+      p_actor_user_id: userId,
+      p_source: 'rider',
+    });
+
+    if (error) {
+      this.throwCodCollectionError(error.message || 'Unable to confirm COD collection.');
+    }
+
+    const row = Array.isArray(data) ? data[0] : data;
+    if (!row || typeof row !== 'object') {
+      throw new ServiceUnavailableException('Unable to confirm COD collection.');
+    }
+    return row as Record<string, unknown>;
+  }
+
+  private throwCodCollectionError(message: string): never {
+    const lower = message.toLowerCase();
+    if (lower.includes('not found')) {
+      throw new NotFoundException('Order not found.');
+    }
+    if (
+      lower.includes('forbidden') ||
+      lower.includes('not assigned') ||
+      lower.includes('active rider assignment')
+    ) {
+      throw new ForbiddenException(message);
+    }
+    if (
+      lower.includes('cancelled') ||
+      lower.includes('only cash') ||
+      lower.includes('eligible') ||
+      lower.includes('already paid') ||
+      lower.includes('conflicting')
+    ) {
+      throw new ConflictException(message);
+    }
+    if (lower.includes('invalid')) {
+      throw new BadRequestException(message);
+    }
+    throw new ServiceUnavailableException(message || 'Unable to confirm COD collection.');
   }
 
   private requireAdmin(): SupabaseClient {

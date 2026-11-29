@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
 import {
   ApiError,
+  confirmAdminCodCollection,
+  completeAdminOrder,
   getAdminDashboard,
   getAdminOrder,
   listAdminOrders,
@@ -12,6 +14,7 @@ import {
   type AdminOrderSortField,
   type AdminOrderSortOrder,
   type AdminOrderStatus,
+  type AdminPaymentMethodFilter,
   type AdminPaymentStatus,
 } from "../lib/api";
 import { AdminDateRangePicker } from "./AdminDateRangePicker";
@@ -64,7 +67,7 @@ function optionForSortParams(
 
 type StatusChip = "all" | "unassigned" | "completed" | "cancelled";
 
-const ALL_STATUSES: AdminOrderStatus[] = [
+export const ALL_STATUSES: AdminOrderStatus[] = [
   "placed",
   "confirmed",
   "preparing",
@@ -73,27 +76,89 @@ const ALL_STATUSES: AdminOrderStatus[] = [
   "cancelled",
 ];
 
-const ORDER_STATUS_LABELS: Record<AdminOrderStatus, string> = {
+export const ORDER_STATUS_LABELS: Record<AdminOrderStatus, string> = {
   placed: "Placed",
-  confirmed: "Confirmed",
+  confirmed: "Accept",
   preparing: "Preparing",
-  ready_for_pickup: "Ready for Pickup",
+  ready_for_pickup: "Ready for pickup",
   completed: "Completed",
   cancelled: "Cancelled",
 };
 
 /** Lifecycle stages shown in the table progress tracker (excludes cancelled). */
-const ORDER_PROGRESS_STAGES: Array<{
+export const ORDER_PROGRESS_STAGES: Array<{
   id: Exclude<AdminOrderStatus, "cancelled">;
   label: string;
   shortLabel: string;
 }> = [
   { id: "placed", label: "Placed", shortLabel: "Placed" },
-  { id: "confirmed", label: "Confirmed", shortLabel: "Conf." },
+  { id: "confirmed", label: "Accept", shortLabel: "Accept" },
   { id: "preparing", label: "Preparing", shortLabel: "Prep" },
-  { id: "ready_for_pickup", label: "Ready for Pickup", shortLabel: "Ready" },
+  { id: "ready_for_pickup", label: "Ready for pickup", shortLabel: "Ready" },
   { id: "completed", label: "Completed", shortLabel: "Done" },
 ];
+
+export const ADMIN_PAYMENT_METHOD_LABELS: Record<
+  Exclude<AdminPaymentMethodFilter, "unknown">,
+  string
+> = {
+  cash_on_delivery: "Cash on Delivery",
+  phonepe: "PhonePe",
+  google_pay: "Google Pay",
+  paytm: "Paytm",
+  upi: "UPI",
+  net_banking: "Net Banking",
+  card: "Card",
+};
+
+export function canConfirmAdminCodCollection(detail: {
+  paymentMethod: string | null;
+  paymentStatus: string;
+  status: string;
+}): boolean {
+  return (
+    detail.paymentMethod === "cash_on_delivery" &&
+    detail.paymentStatus === "pending" &&
+    detail.status !== "cancelled"
+  );
+}
+
+export function canCompleteAdminOrder(order: { status: string }): boolean {
+  return order.status === "ready_for_pickup";
+}
+
+export function formatAdminOrderPaymentMethod(
+  value: string | null | undefined,
+): string {
+  const normalized = value?.trim().toLowerCase();
+  if (!normalized) return "Unknown / Not available";
+
+  switch (normalized) {
+    case "phonepe":
+      return "PhonePe";
+    case "googlepay":
+    case "google_pay":
+    case "gpay":
+      return "Google Pay";
+    case "paytm":
+      return "Paytm";
+    case "upi":
+      return "UPI";
+    case "netbanking":
+    case "net_banking":
+      return "Net Banking";
+    case "card":
+    case "credit_card":
+    case "debit_card":
+      return "Card";
+    case "cash":
+    case "cod":
+    case "cash_on_delivery":
+      return "Cash on Delivery";
+    default:
+      return "Unknown / Not available";
+  }
+}
 
 const PAYMENT_STATUSES: AdminPaymentStatus[] = [
   "pending",
@@ -296,6 +361,7 @@ type Filters = {
   q: string;
   status: "" | AdminOrderStatus;
   paymentStatus: "" | AdminPaymentStatus;
+  paymentMethod: "" | AdminPaymentMethodFilter;
   from: string;
   to: string;
 };
@@ -304,6 +370,7 @@ const EMPTY_FILTERS: Filters = {
   q: "",
   status: "",
   paymentStatus: "",
+  paymentMethod: "",
   from: "",
   to: "",
 };
@@ -318,13 +385,22 @@ function filtersForChip(chip: StatusChip, base: Filters = EMPTY_FILTERS): Filter
   };
 }
 
-export function AdminOrdersPage() {
-  const [statusChip, setStatusChip] = useState<StatusChip>("all");
-  const [draft, setDraft] = useState<Filters>(EMPTY_FILTERS);
-  const [applied, setApplied] = useState<Filters>(EMPTY_FILTERS);
+export function AdminOrdersPage({
+  initialView = "all",
+}: {
+  initialView?: StatusChip;
+}) {
+  const [statusChip, setStatusChip] = useState<StatusChip>(initialView);
+  const [draft, setDraft] = useState<Filters>(() =>
+    filtersForChip(initialView),
+  );
+  const [applied, setApplied] = useState<Filters>(() =>
+    filtersForChip(initialView),
+  );
   const [page, setPage] = useState(1);
   const [sort, setSort] = useState<AdminOrderSortField>("created_at");
   const [order, setOrder] = useState<AdminOrderSortOrder>("desc");
+  const [ordersReloadKey, setOrdersReloadKey] = useState(0);
   const [data, setData] = useState<AdminOrderListResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -333,6 +409,88 @@ export function AdminOrdersPage() {
   const [detail, setDetail] = useState<AdminOrderDetail | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailError, setDetailError] = useState<string | null>(null);
+  const [collecting, setCollecting] = useState(false);
+  const [collectError, setCollectError] = useState<string | null>(null);
+  const [completing, setCompleting] = useState(false);
+  const [completionError, setCompletionError] = useState<string | null>(null);
+  const [completionNotice, setCompletionNotice] = useState<string | null>(null);
+
+  const handleConfirmCodCollection = async () => {
+    if (!detail || collecting) return;
+    const confirmed = window.confirm(
+      `Confirm cash collected for order ${detail.orderNumber}? This will mark the COD payment as paid.`,
+    );
+    if (!confirmed) return;
+    setCollecting(true);
+    setCollectError(null);
+    try {
+      await confirmAdminCodCollection(detail.id);
+      const refreshed = await getAdminOrder(detail.id);
+      setDetail(refreshed);
+      setData((prev) =>
+        prev
+          ? {
+              ...prev,
+              items: prev.items.map((item) =>
+                item.id === refreshed.id
+                  ? { ...item, paymentStatus: refreshed.paymentStatus, paymentMethod: refreshed.paymentMethod }
+                  : item,
+              ),
+            }
+          : prev,
+      );
+    } catch (err) {
+      setCollectError(
+        err instanceof ApiError ? err.message : "Unable to confirm cash collection.",
+      );
+    } finally {
+      setCollecting(false);
+    }
+  };
+
+  const handleCompleteOrder = async () => {
+    if (!detail || completing || !canCompleteAdminOrder(detail)) return;
+    const confirmed = window.confirm(
+      `Mark order ${detail.orderNumber} as completed? This confirms that the customer received or picked up the food.`,
+    );
+    if (!confirmed) return;
+
+    setCompleting(true);
+    setCompletionError(null);
+    setCompletionNotice(null);
+    try {
+      await completeAdminOrder(detail.id);
+      setDetail((current) =>
+        current ? { ...current, status: "completed" } : current,
+      );
+      setData((current) =>
+        current
+          ? {
+              ...current,
+              items: current.items.map((item) =>
+                item.id === detail.id ? { ...item, status: "completed" } : item,
+              ),
+            }
+          : current,
+      );
+      setOrdersReloadKey((current) => current + 1);
+      setCompletionNotice("Order marked completed.");
+      try {
+        const refreshed = await getAdminOrder(detail.id);
+        setDetail(refreshed);
+      } catch {
+        setCompletionNotice(
+          "Order marked completed. The latest order details could not be refreshed.",
+        );
+      }
+    } catch (err) {
+      setCompletionError(
+        err instanceof ApiError ? err.message : "Unable to complete this order.",
+      );
+    } finally {
+      setCompleting(false);
+    }
+  };
 
   const dateRangeError = useMemo(() => {
     if (draft.from && !isValidYmd(draft.from)) return "From date must be YYYY-MM-DD.";
@@ -371,6 +529,7 @@ export function AdminOrdersPage() {
         q: applied.q.trim() || undefined,
         status: effectiveStatus || undefined,
         paymentStatus: applied.paymentStatus || undefined,
+        paymentMethod: applied.paymentMethod || undefined,
         from: applied.from || undefined,
         to: applied.to || undefined,
         unassigned: statusChip === "unassigned" ? true : undefined,
@@ -395,12 +554,15 @@ export function AdminOrdersPage() {
         if (!controller.signal.aborted) setLoading(false);
       });
     return () => controller.abort();
-  }, [statusChip, applied, page, sort, order]);
+  }, [statusChip, applied, page, sort, order, ordersReloadKey]);
 
   useEffect(() => {
+    setCompletionError(null);
+    setCompletionNotice(null);
     if (!selectedId) {
       setDetail(null);
       setDetailError(null);
+      setCollectError(null);
       return;
     }
     const controller = new AbortController();
@@ -612,6 +774,32 @@ export function AdminOrdersPage() {
             </select>
           </label>
 
+          <label className="ad-orders__filter-field">
+            <span>Payment method</span>
+            <select
+              value={draft.paymentMethod}
+              onChange={(event) =>
+                setDraft((prev) => ({
+                  ...prev,
+                  paymentMethod: event.target.value as Filters["paymentMethod"],
+                }))
+              }
+            >
+              <option value="" disabled hidden>
+                Payment Method
+              </option>
+              {(
+                Object.keys(ADMIN_PAYMENT_METHOD_LABELS) as Array<
+                  Exclude<AdminPaymentMethodFilter, "unknown">
+                >
+              ).map((method) => (
+                <option key={method} value={method}>
+                  {ADMIN_PAYMENT_METHOD_LABELS[method]}
+                </option>
+              ))}
+            </select>
+          </label>
+
           <div className="ad-orders__filter-dates">
             <AdminDateRangePicker
               from={draft.from}
@@ -724,6 +912,7 @@ export function AdminOrdersPage() {
                         Payment
                       </button>
                     </th>
+                    <th>Payment Method</th>
                     <th>
                       <button
                         type="button"
@@ -778,6 +967,7 @@ export function AdminOrdersPage() {
                           {row.paymentStatus}
                         </span>
                       </td>
+                      <td>{formatAdminOrderPaymentMethod(row.paymentMethod)}</td>
                       <td>{money(row.total, row.currency)}</td>
                       <td>{formatDateTime(row.createdAt)}</td>
                       <td>
@@ -910,7 +1100,29 @@ export function AdminOrdersPage() {
                     <div>
                       <dt>Payment provider</dt>
                       <dd>{display(detail.paymentProvider)}</dd>
+                      <dt>Payment method</dt>
+                      <dd>{formatAdminOrderPaymentMethod(detail.paymentMethod)}</dd>
                     </div>
+                    {detail.paymentMethod === "cash_on_delivery" ? (
+                      <div>
+                        <dt>Cash collection</dt>
+                        <dd>
+                          {detail.paymentStatus === "paid" && detail.paymentCollectedAt
+                            ? `Collected ${formatDateTime(detail.paymentCollectedAt)}${
+                                detail.paymentCollectionSource
+                                  ? ` by ${detail.paymentCollectionSource}`
+                                  : ""
+                              }${
+                                detail.paymentCollectedBy
+                                  ? ` (${detail.paymentCollectedBy})`
+                                  : ""
+                              }`
+                            : detail.status === "cancelled"
+                              ? "Cancelled - collection not required"
+                              : "Pending collection"}
+                        </dd>
+                      </div>
+                    ) : null}
                     <div>
                       <dt>Created</dt>
                       <dd>{formatDateTime(detail.createdAt)}</dd>
@@ -920,6 +1132,47 @@ export function AdminOrdersPage() {
                       <dd>{formatDateTime(detail.updatedAt)}</dd>
                     </div>
                   </dl>
+                  {detail.paymentMethod === "cash_on_delivery" &&
+                  detail.paymentStatus === "pending" &&
+                  detail.status !== "cancelled" ? (
+                    <div className="ad-orders-collect">
+                      <button
+                        type="button"
+                        className="ad-btn ad-btn--primary"
+                        onClick={() => void handleConfirmCodCollection()}
+                        disabled={collecting}
+                      >
+                        {collecting ? "Confirming..." : "Confirm cash collected"}
+                      </button>
+                      {collectError ? (
+                        <p className="ad-error" role="alert">{collectError}</p>
+                      ) : null}
+                    </div>
+                  ) : null}
+                  {canCompleteAdminOrder(detail) ? (
+                    <div className="ad-orders-collect">
+                      <button
+                        type="button"
+                        className="ad-btn ad-btn--primary"
+                        onClick={() => void handleCompleteOrder()}
+                        disabled={completing}
+                      >
+                        {completing ? "Completing..." : "Mark Completed"}
+                      </button>
+                      <p>
+                        Confirm only after the customer has received or picked up
+                        the food.
+                      </p>
+                      {completionError ? (
+                        <p className="ad-error" role="alert">{completionError}</p>
+                      ) : null}
+                    </div>
+                  ) : null}
+                  {completionNotice ? (
+                    <p className="ad-orders__hint" role="status">
+                      {completionNotice}
+                    </p>
+                  ) : null}
                 </section>
 
                 <section>

@@ -37,12 +37,30 @@ describe("kitchenPhotoUpload helpers (frontend unit — mocked)", () => {
     ).toMatch(/5 MB/);
   });
 
-  it("blocks Create chef while upload is in progress", () => {
+  it("blocks Create chef while upload or cleanup is in progress", () => {
     expect(
       canSubmitHomeChefCreate({ uploadInProgress: true, createBusy: false }),
     ).toBe(false);
     expect(
-      canSubmitHomeChefCreate({ uploadInProgress: false, createBusy: false }),
+      canSubmitHomeChefCreate({
+        uploadInProgress: false,
+        cleanupInProgress: true,
+        createBusy: false,
+      }),
+    ).toBe(false);
+    expect(
+      canSubmitHomeChefCreate({
+        uploadInProgress: false,
+        cleanupInProgress: false,
+        createBusy: true,
+      }),
+    ).toBe(false);
+    expect(
+      canSubmitHomeChefCreate({
+        uploadInProgress: false,
+        cleanupInProgress: false,
+        createBusy: false,
+      }),
     ).toBe(true);
   });
 });

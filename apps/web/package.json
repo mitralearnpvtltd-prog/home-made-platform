@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "test:customer-menu": "node ../api/node_modules/jest/bin/jest.js --config ./jest.config.cjs --runTestsByPath src/customerKitchenMenu.spec.ts src/lib/kitchenDishMapping.spec.ts src/lib/cartMapping.spec.ts",
     "build": "vite build",
     "typecheck": "tsc --noEmit"
   },

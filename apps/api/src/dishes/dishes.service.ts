@@ -26,6 +26,15 @@ const DISH_SELECT = `
   ),
   category:food_categories (
     code
+  ),
+  images:dish_images (
+    url,
+    image_kind,
+    sort_order
+  ),
+  tags:dish_tags (
+    label,
+    sort_order
   )
 `;
 
@@ -102,21 +111,46 @@ export class DishesService {
     client: SupabaseClient,
     kitchenId: string,
   ): Promise<void> {
-    const { data, error } = await client
+    const primary = await client
       .from('kitchens')
-      .select('id')
+      .select('id, is_active')
       .eq('id', kitchenId)
       .maybeSingle();
 
-    if (error) {
-      this.throwReadError(
-        'Kitchen lookup failed',
-        error.message,
-        'Failed to verify kitchen',
-      );
+    if (primary.error) {
+      const msg = String(primary.error.message ?? '').toLowerCase();
+      const missingIsActive =
+        String(primary.error.code ?? '') === '42703' ||
+        String(primary.error.code ?? '') === 'PGRST204' ||
+        (msg.includes('is_active') &&
+          (msg.includes('does not exist') || msg.includes('schema cache')));
+      if (!missingIsActive) {
+        this.throwReadError(
+          'Kitchen lookup failed',
+          primary.error.message,
+          'Failed to verify kitchen',
+        );
+      }
+      const legacy = await client
+        .from('kitchens')
+        .select('id')
+        .eq('id', kitchenId)
+        .maybeSingle();
+      if (legacy.error) {
+        this.throwReadError(
+          'Kitchen lookup failed',
+          legacy.error.message,
+          'Failed to verify kitchen',
+        );
+      }
+      if (!legacy.data) {
+        throw new NotFoundException('Kitchen was not found');
+      }
+      return;
     }
 
-    if (!data) {
+    const row = primary.data as { id: string; is_active?: boolean | null } | null;
+    if (!row || row.is_active === false) {
       throw new NotFoundException('Kitchen was not found');
     }
   }
@@ -177,7 +211,34 @@ export class DishesService {
       categoryCode: category?.code ?? null,
       sortOrder: Number(row.sort_order ?? 0),
       isAvailable: Boolean(row.is_available),
+      photoUrl: this.mapPrimaryPhotoUrl(row.images),
+      isVegetarian: this.mapIsVegetarian(row.tags),
     };
+  }
+
+  private mapPrimaryPhotoUrl(
+    images: DishQueryRow['images'],
+  ): string | null {
+    const gallery = (images ?? [])
+      .filter(
+        (img) =>
+          img &&
+          typeof img.url === 'string' &&
+          img.url.trim().length > 0 &&
+          (img.image_kind ?? 'gallery') === 'gallery',
+      )
+      .sort((a, b) => Number(a.sort_order ?? 0) - Number(b.sort_order ?? 0));
+    const url = gallery[0]?.url?.trim();
+    return url ? url : null;
+  }
+
+  private mapIsVegetarian(tags: DishQueryRow['tags']): boolean | null {
+    const labels = (tags ?? [])
+      .map((t) => (typeof t?.label === 'string' ? t.label.trim().toLowerCase() : ''))
+      .filter(Boolean);
+    if (labels.includes('non-veg') || labels.includes('nonveg')) return false;
+    if (labels.includes('veg')) return true;
+    return null;
   }
 
   private mapSpiceLevel(value: string | null): DishSpiceLevel | null {

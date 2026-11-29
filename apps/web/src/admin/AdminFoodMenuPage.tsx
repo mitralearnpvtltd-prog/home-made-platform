@@ -161,8 +161,12 @@ function resolveFoodImage(
   return photo || null;
 }
 
-export function AdminFoodMenuPage() {
-  const [tab, setTab] = useState<FoodTab>("all");
+export function AdminFoodMenuPage({
+  initialTab = "all",
+}: {
+  initialTab?: FoodTab;
+}) {
+  const [tab, setTab] = useState<FoodTab>(initialTab);
   const [draft, setDraft] = useState<Filters>(EMPTY_FILTERS);
   const [applied, setApplied] = useState<Filters>(EMPTY_FILTERS);
   const [page, setPage] = useState(1);

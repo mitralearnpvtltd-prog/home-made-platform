@@ -1,6 +1,8 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { KitchensController } from './kitchens.controller';
 import { KitchensService } from './kitchens.service';
+import { OptionalAuthGuard } from '../auth/optional-auth.guard';
+import { CustomerPermissionGuard } from '../auth/customer-permission.guard';
 
 describe('KitchensController', () => {
   const list = jest.fn();
@@ -8,7 +10,7 @@ describe('KitchensController', () => {
 
   beforeEach(async () => {
     list.mockReset();
-    const module: TestingModule = await Test.createTestingModule({
+    const builder = Test.createTestingModule({
       controllers: [KitchensController],
       providers: [
         {
@@ -16,7 +18,13 @@ describe('KitchensController', () => {
           useValue: { list },
         },
       ],
-    }).compile();
+    });
+    const module: TestingModule = await builder
+      .overrideGuard(OptionalAuthGuard)
+      .useValue({ canActivate: jest.fn() })
+      .overrideGuard(CustomerPermissionGuard)
+      .useValue({ canActivate: jest.fn() })
+      .compile();
 
     controller = module.get(KitchensController);
   });

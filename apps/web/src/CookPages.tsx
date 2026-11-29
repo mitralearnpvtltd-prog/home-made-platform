@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useMemo, useRef, useState, type CSSProperties, type Dispatch, type FormEvent, type ReactNode, type SetStateAction } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type CSSProperties, type Dispatch, type FormEvent, type ReactNode, type SetStateAction } from "react";
 import {
   cookLakshmiMenu,
   editBusStop,
@@ -18,11 +18,12 @@ import paymentCompleteInvoice from "./assets/payment/payment-complete-invoice.pn
 import * as a from "./assets/landing";
 import {
   FIXED_PICKUP_POINT,
-  LAKSHMI_MEALS,
   PICKUP_STOPS,
   formatBannerDate,
   formatBarDate,
   formatRupees,
+  getCookOfferLabel,
+  getDistinctCookBlurb,
   isBengaluruPlace,
   journeyPickName,
   normalizeJourneySearch,
@@ -113,6 +114,15 @@ import {
 import { clearAuthSession, getAccessToken, readCachedProfile, cacheProfile } from "./lib/authSession";
 import { cartToBagLines } from "./lib/cartMapping";
 import {
+  customerMealCartPayload,
+  KitchenMenuStatus,
+  loadCustomerKitchenMeal,
+  loadCustomerKitchenMeals,
+  lookupCustomerKitchen,
+  MealDietMark,
+  type KitchenMenuLoadState,
+} from "./customerKitchenMenu";
+import {
   CHECKOUT_DELIVERY_FEE_LIST,
   checkoutGstFromSubtotal,
   checkoutTotalFromSubtotal,
@@ -137,7 +147,7 @@ import {
 } from "./lib/profileDisplay";
 import { useLocationRecents } from "./lib/useLocationRecents";
 import { useLocationSuggest, type LocationSuggestStatus } from "./lib/useLocationSuggest";
-import { getKitchenMeals } from "./kitchenMenus";
+import { getKitchenMeals, isCatalogueKitchenId } from "./kitchenMenus";
 import {
   mealBagAnimProfile,
   mealBagServingLabel,
@@ -147,11 +157,11 @@ import { MealBagAliveLayers, MealBagThumb } from "./MealBagThumb";
 import {
   getMenuKitchenFallback,
   kitchenAllowsMenu,
+  kitchenAdminRatingLabel,
   kitchenHasReviews,
   kitchenPhoto,
   kitchenRatingDesk,
   kitchenRatingMobile,
-  MENU_KITCHEN_FALLBACKS,
   SWATHI_MENU_KITCHEN,
   toMenuKitchen,
   type MenuKitchen,
@@ -195,7 +205,7 @@ function postPaymentPreparingRoute(routes: KitchenPaths): string {
 type PaymentMethod = "google-pay" | "phonepe" | "paytm" | "other-upi";
 
 
-/** Start empty so switching kitchens never inherits another kitchen’s bag. */
+/** Start empty so switching kitchens never inherits another kitchenâ€™s bag. */
 const INITIAL_BAG: BagLine[] = [];
 
 const WEEKDAYS = ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"];
@@ -241,8 +251,9 @@ export function CookPages({ path }: { path: string }) {
   const [guestConflictMessage, setGuestConflictMessage] = useState("");
   const [placingOrder, setPlacingOrder] = useState(false);
   const [placeOrderError, setPlaceOrderError] = useState("");
+  const [checkoutPaymentMethod, setCheckoutPaymentMethod] = useState<"cashfree" | "cash_on_delivery">("cashfree");
   const [activeOrder, setActiveOrder] = useState<Order | null>(null);
-  // Pathname-only routing ignores ?orderId=… changes; keep a dedicated search sync.
+  // Pathname-only routing ignores ?orderId=â€¦ changes; keep a dedicated search sync.
   const [orderIdParam, setOrderIdParam] = useState(() => orderIdFromLocationSearch());
   const activeKitchenIdRef = useRef<string | null>(null);
 
@@ -297,7 +308,7 @@ export function CookPages({ path }: { path: string }) {
   const kitchenRoute = parseKitchenPath(path);
   const routeFallback = kitchenRoute ? getMenuKitchenFallback(kitchenRoute.kitchenId) : null;
   // Resolve identity from the URL immediately so switching kitchens never flashes
-  // the previous kitchen’s name/catalogue while state catches up.
+  // the previous kitchenâ€™s name/catalogue while state catches up.
   const activeKitchen =
     kitchenRoute && routeFallback && menuKitchen.id !== kitchenRoute.kitchenId
       ? routeFallback
@@ -336,7 +347,7 @@ export function CookPages({ path }: { path: string }) {
     setGuestConflictBusy(false);
     if (!cart) {
       setGuestConflictMessage(
-        "Could not switch to your guest bag right now. Your guest items are still saved — please try again.",
+        "Could not switch to your guest bag right now. Your guest items are still saved â€” please try again.",
       );
       setGuestConflict(readGuestCartConflict());
       return;
@@ -383,7 +394,7 @@ export function CookPages({ path }: { path: string }) {
         return;
       }
       if (!pickupName.trim() || !pickupPhone.trim()) {
-        setPlaceOrderError("Please enter the collector’s name and mobile number.");
+        setPlaceOrderError("Please enter the collectorâ€™s name and mobile number.");
         return;
       }
     }
@@ -448,6 +459,7 @@ export function CookPages({ path }: { path: string }) {
           busNumber: busNumber.trim() || undefined,
           seatNumber: seatNumber.trim() || undefined,
           kitchenId: activeKitchen.id,
+          paymentMethod: checkoutPaymentMethod,
         });
         clearCheckoutIdempotencyKey();
         writeActiveOrderId(order.id);
@@ -464,8 +476,13 @@ export function CookPages({ path }: { path: string }) {
       }
 
       if (order.paymentStatus === "paid") {
-        // Paid orders go through Preparing invoice → Order summary.
+        // Paid orders go through Preparing invoice â†’ Order summary.
         navigate(withOrderId(postPaymentPreparingRoute(routes), order.id));
+        return;
+      }
+
+      if (order.paymentMethod === "cash_on_delivery") {
+        navigate(withOrderId(routes.orderSummary, order.id));
         return;
       }
 
@@ -518,11 +535,11 @@ export function CookPages({ path }: { path: string }) {
     // Signed-in: only toast after the server accepts the add (no fake success).
     void (async () => {
       try {
-        const cart = await addCartItem({ kitchenId, dishCode: meal.id });
+        const cart = await addCartItem(customerMealCartPayload(kitchenId, meal));
         applyCartToBag(kitchenId, cart);
         showBagAddedToast(meal);
       } catch (error) {
-        // Expired/invalid sessions used to fail silently — clear auth and keep Add working as guest.
+        // Expired/invalid sessions used to fail silently â€” clear auth and keep Add working as guest.
         if (isAuthFailure(error)) {
           clearAuthSession();
           addMealAsGuest(meal, kitchenId);
@@ -616,21 +633,13 @@ export function CookPages({ path }: { path: string }) {
     const kitchenId = kitchenRoute.kitchenId;
     const fallback = getMenuKitchenFallback(kitchenId);
 
-    // Known catalogue kitchens render immediately from seed identity so a slow
-    // kitchens API never blocks the shared menu shell.
     if (activeKitchenIdRef.current && activeKitchenIdRef.current !== kitchenId) {
       setBag([]);
       setBagThumbPulse({});
       setBagAddedToast(null);
     }
     activeKitchenIdRef.current = kitchenId;
-
-    if (fallback) {
-      setMenuKitchen((current) => (current.id === kitchenId ? current : fallback));
-      setKitchenGate("ready");
-    } else {
-      setKitchenGate("loading");
-    }
+    setKitchenGate("loading");
 
     const controller = new AbortController();
 
@@ -651,7 +660,7 @@ export function CookPages({ path }: { path: string }) {
             applyCartToBag(kitchenId, cart);
           }
         } catch (error) {
-          // Expired sessions previously blocked guest restore — fall back to device Meal Bag.
+          // Expired sessions previously blocked guest restore â€” fall back to device Meal Bag.
           if (isAuthFailure(error)) {
             clearAuthSession();
             restoreGuestBagForKitchen(kitchenId);
@@ -667,34 +676,23 @@ export function CookPages({ path }: { path: string }) {
     }
 
     void (async () => {
-      try {
-        const rows = await listKitchens(controller.signal);
-        if (controller.signal.aborted) return;
-        const row = rows.find((item) => item.id === kitchenId);
-        if (!row) {
-          if (fallback) {
-            setMenuKitchen(fallback);
-            setKitchenGate("ready");
-            return;
-          }
-          setKitchenGate("blocked");
-          navigate(PATHS.cooks);
-          return;
+      const lookup = await lookupCustomerKitchen(
+        kitchenId,
+        Boolean(fallback),
+        listKitchens,
+        controller.signal,
+      );
+      if (controller.signal.aborted) return;
+      if (lookup.kind === "active") {
+        if (!lookup.kitchen.hasMenu && !kitchenAllowsMenu(kitchenId)) {
+          // Active non-catalogue kitchens may have dynamic menus; allow and let menu load/empty-state handle it.
         }
-        if (!row.hasMenu && !kitchenAllowsMenu(kitchenId)) {
-          setKitchenGate("blocked");
-          navigate(PATHS.cooks);
-          return;
-        }
-        setMenuKitchen(toMenuKitchen(row));
+        setMenuKitchen(toMenuKitchen(lookup.kitchen));
         setKitchenGate("ready");
-      } catch {
-        if (controller.signal.aborted) return;
-        if (fallback) {
-          setMenuKitchen(fallback);
-          setKitchenGate("ready");
-          return;
-        }
+      } else if (lookup.kind === "network-fallback" && fallback) {
+        setMenuKitchen(fallback);
+        setKitchenGate("ready");
+      } else {
         setKitchenGate("blocked");
         navigate(PATHS.cooks);
       }
@@ -745,11 +743,13 @@ export function CookPages({ path }: { path: string }) {
   const logoutPage = path === PATHS.logout;
   const accountPage = profilePage || accountDetailsPage || myOrdersPage || notificationsPage || settingsPage || helpSupportPage || faqsPage || chatSupportPage || emailSupportPage || reportIssuePage || safetyGuidelinesPage || aboutPage || logoutPage;
   const onMenu = menuPage || mealDetail;
-  // Never block known catalogue kitchens on a slow/hung kitchens API call.
+  const routeKitchenResolved =
+    kitchenRoute !== null && activeKitchenIdRef.current === kitchenRoute.kitchenId;
   const kitchenFlowLoading =
     kitchenRoute !== null &&
-    kitchenGate === "loading" &&
-    !kitchenAllowsMenu(kitchenRoute.kitchenId);
+    (!routeKitchenResolved || kitchenGate === "loading" || kitchenGate === "idle");
+  const kitchenFlowBlocked =
+    routeKitchenResolved && kitchenGate === "blocked";
 
   useEffect(() => {
     if (path === PATHS.cooks || menuPage) returnTo.current = path;
@@ -926,6 +926,8 @@ export function CookPages({ path }: { path: string }) {
             <AboutAahaaPage />
           ) : logoutPage ? (
             <LogoutPage />
+          ) : kitchenFlowBlocked ? null : kitchenFlowLoading ? (
+            <p className="ck-empty" style={{ padding: "2rem" }}>Loading kitchenâ€¦</p>
           ) : mealDetail && mealDetailId ? (
             <FoodDetail
               mealId={mealDetailId}
@@ -935,8 +937,6 @@ export function CookPages({ path }: { path: string }) {
               journey={journey}
               stop={stop}
             />
-          ) : kitchenFlowLoading ? (
-            <p className="ck-empty" style={{ padding: "2rem" }}>Loading kitchen…</p>
           ) : menuPage ? (
             <KitchenMenu
               kitchen={activeKitchen}
@@ -962,7 +962,7 @@ export function CookPages({ path }: { path: string }) {
               onSwitchToGuestCart={() => void switchToGuestCart()}
             />
           ) : mealBagPage ? (
-            // Desktop meal-bag page commented out — redirected to confirm pickup above.
+            // Desktop meal-bag page commented out â€” redirected to confirm pickup above.
             // Mobile still uses this page before review order.
             window.matchMedia("(max-width: 767px)").matches ? (
             <MealBagPage
@@ -1033,14 +1033,8 @@ export function CookPages({ path }: { path: string }) {
               placingOrder={placingOrder}
               placeOrderError={placeOrderError}
               onContinue={() => {
-                const mobile = window.matchMedia("(max-width: 767px)").matches;
-                if (mobile) {
-                  paymentBackTo.current = routes.confirmPickup;
-                  navigate(routes.paymentMethod);
-                  return;
-                }
-                // Desktop: skip the intermediate Pay with Cashfree page and open hosted checkout.
-                void placeOrderFromCheckout({ requirePickupConfirmation: true });
+                paymentBackTo.current = routes.confirmPickup;
+                navigate(routes.paymentMethod);
               }}
             />
           ) : paymentMethodPage ? (
@@ -1050,7 +1044,9 @@ export function CookPages({ path }: { path: string }) {
               backTo={paymentBackTo.current}
               placingOrder={placingOrder}
               placeOrderError={placeOrderError}
-              onPay={() => void placeOrderFromCheckout()}
+              checkoutPaymentMethod={checkoutPaymentMethod}
+              onCheckoutPaymentMethodChange={setCheckoutPaymentMethod}
+              onPay={() => void placeOrderFromCheckout({ requirePickupConfirmation: true })}
             />
           ) : paymentReturnPage ? (
             <PaymentReturnPage
@@ -1378,7 +1374,7 @@ function JourneyBar({
             aria-label="Previous month"
             onClick={() => setViewMonth(new Date(viewMonth.getFullYear(), viewMonth.getMonth() - 1, 1))}
           >
-            ‹
+            â€¹
           </button>
           <strong>
             {MONTHS[viewMonth.getMonth()]} {viewMonth.getFullYear()}
@@ -1388,7 +1384,7 @@ function JourneyBar({
             aria-label="Next month"
             onClick={() => setViewMonth(new Date(viewMonth.getFullYear(), viewMonth.getMonth() + 1, 1))}
           >
-            ›
+            â€º
           </button>
         </div>
         <div className="ck-cal">
@@ -1549,7 +1545,7 @@ function JourneyPlaceSuggest({
       {showLoading ? (
         <div className="ck-suggest-section">
           <div className="ck-suggest-head">
-            <p>Searching…</p>
+            <p>Searchingâ€¦</p>
           </div>
         </div>
       ) : null}
@@ -1602,34 +1598,30 @@ function SuggestClockIcon() {
 
 const COOK_PHOTO_FALLBACK = cookLakshmiMenu;
 
+function formatKitchenAvailability(start: string | null, end: string | null): string {
+  if (!start || !end) return "Availability not set";
+  return `Available from ${start.slice(0, 5)} to ${end.slice(0, 5)}`;
+}
+
 function mapKitchenToCook(item: KitchenListItem): Cook {
   const offer: CookOffer = item.offerType === "snacks" ? "snacks" : "meals-snacks";
+  const availabilityStart = item.availabilityStart ?? null;
+  const availabilityEnd = item.availabilityEnd ?? null;
   return {
     id: item.id,
     name: item.name,
+    tagline: item.tagline ?? null,
     blurb: item.blurb?.trim() || "",
     offerLabel: item.offerLabel?.trim() || "",
     offer,
     fromPrice: item.fromPrice ?? null,
-    pickupLabel: "Available from 6:00 PM to 9:00 PM",
+    pickupLabel: formatKitchenAvailability(availabilityStart, availabilityEnd),
     photo: item.photoUrl?.trim() || COOK_PHOTO_FALLBACK,
     hasMenu: item.hasMenu || kitchenAllowsMenu(item.id),
+    foodCategories: item.foodCategories ?? [],
+    availabilityStart,
+    availabilityEnd,
   };
-}
-
-/** Catalogue seed kitchens for listing when the kitchens API is empty or unavailable. */
-function catalogueListingCooks(): Cook[] {
-  return Object.values(MENU_KITCHEN_FALLBACKS).map((kitchen) => ({
-    id: kitchen.id,
-    name: kitchen.name,
-    blurb: kitchen.blurb,
-    offerLabel: kitchen.offerLabel,
-    offer: "meals-snacks" as CookOffer,
-    fromPrice: kitchen.fromPrice ?? null,
-    pickupLabel: "Available from 6:00 PM to 9:00 PM",
-    photo: kitchen.photoUrl?.trim() || COOK_PHOTO_FALLBACK,
-    hasMenu: kitchen.hasMenu || kitchenAllowsMenu(kitchen.id),
-  }));
 }
 
 function CookListing({
@@ -1668,13 +1660,12 @@ function CookListing({
         const rows = await listKitchens(controller.signal);
         if (controller.signal.aborted) return;
         const mapped = rows.map(mapKitchenToCook);
-        setKitchens(mapped.length ? mapped : catalogueListingCooks());
+        setKitchens(mapped);
         setListStatus("ready");
         setListError("");
       } catch (error) {
         if (controller.signal.aborted) return;
-        // Keep the four catalogue kitchens browsable offline / when the API fails.
-        setKitchens(catalogueListingCooks());
+        setKitchens([]);
         setListError(
           error instanceof ApiError
             ? error.message
@@ -1682,7 +1673,7 @@ function CookListing({
               ? error.message
               : "Unable to load kitchens",
         );
-        setListStatus("ready");
+        setListStatus("error");
       }
     })();
 
@@ -1725,7 +1716,7 @@ function CookListing({
               <p className="ck-banner-title">{stop.title}</p>
               <p className="ck-banner-copy">{stop.detail}</p>
               <p className="ck-banner-meta">
-                {formatBannerDate(journey.date)} • {stop.time}
+                {formatBannerDate(journey.date)} â€¢ {stop.time}
                 <button type="button" onClick={onChangeStop}>
                   Change stop
                   <CaretIcon />
@@ -1736,7 +1727,7 @@ function CookListing({
           <div className="ck-stats">
             <span>
               <PeopleIcon />
-              {listStatus === "ready" ? `${kitchens.length} home cook${kitchens.length === 1 ? "" : "s"}` : "4 home cooks"}
+              {listStatus === "ready" ? `${kitchens.length} home cook${kitchens.length === 1 ? "" : "s"}` : "Loading home cooks"}
             </span>
             <span className="ck-stat-veg">
               <StatLeafIcon />8 veg meals
@@ -1756,7 +1747,7 @@ function CookListing({
         </div>
         <p className="ck-count">
           {listStatus === "loading"
-            ? "Loading cooks…"
+            ? "Loading cooksâ€¦"
             : `${availableCount} cook${availableCount === 1 ? "" : "s"} available`}
         </p>
       </div>
@@ -1820,7 +1811,7 @@ function CookListing({
       </div>
 
       {listStatus === "loading" ? (
-        <p className="ck-empty">Loading home cooks…</p>
+        <p className="ck-empty">Loading home cooksâ€¦</p>
       ) : listStatus === "error" ? (
         <p className="ck-empty">{listError || "Unable to load home cooks right now."}</p>
       ) : cooks.length === 0 ? (
@@ -1868,6 +1859,8 @@ function CookListing({
 
 function CookCard({ cook }: { cook: Cook }) {
   const [photoSrc, setPhotoSrc] = useState(cook.photo || COOK_PHOTO_FALLBACK);
+  const distinctBlurb = getDistinctCookBlurb(cook);
+  const offerLabel = getCookOfferLabel(cook);
   useEffect(() => {
     setPhotoSrc(cook.photo || COOK_PHOTO_FALLBACK);
   }, [cook.photo]);
@@ -1898,21 +1891,24 @@ function CookCard({ cook }: { cook: Cook }) {
       />
       <div className="ck-cook-copy">
         <h2>{cook.name}</h2>
-        <p>{cook.blurb}</p>
-        <p className="ck-cook-offer">
-          <TiffinIcon />
-          {cook.offerLabel}
-        </p>
+        {cook.tagline ? <p className="ck-cook-tagline">{cook.tagline}</p> : null}
+        {distinctBlurb ? <p>{distinctBlurb}</p> : null}
+        {offerLabel ? (
+          <p className="ck-cook-offer">
+            <TiffinIcon />
+            {offerLabel}
+          </p>
+        ) : null}
         <div className="ck-cook-meta">
           <span className="ck-cook-price">
             <small>From</small>
             <strong>
-              {cook.fromPrice === null ? "—" : formatRupees(cook.fromPrice)}
+              {cook.fromPrice === null ? "â€”" : formatRupees(cook.fromPrice)}
             </strong>
           </span>
           <span className="ck-cook-avail">
             <ClockIcon />
-            <span>Available from 6:00 PM to 9:00 PM</span>
+            <span>{cook.pickupLabel}</span>
           </span>
           {cook.hasMenu ? (
             <button
@@ -1957,7 +1953,7 @@ function GuestCartConflictNotice({
     <div className="ck-bag-hint" role="status" style={{ margin: "0.75rem 0", lineHeight: 1.4 }}>
       <p style={{ margin: "0 0 0.5rem" }}>
         Your saved Meal Bag is from <strong>{serverKitchen}</strong>, but you also have guest items from{" "}
-        <strong>{guestKitchen}</strong>. Choose which bag to keep — nothing is discarded until you decide.
+        <strong>{guestKitchen}</strong>. Choose which bag to keep â€” nothing is discarded until you decide.
       </p>
       {message ? <p style={{ margin: "0 0 0.5rem" }}>{message}</p> : null}
       <div style={{ display: "flex", flexWrap: "wrap", gap: "0.5rem" }}>
@@ -1965,11 +1961,42 @@ function GuestCartConflictNotice({
           Keep saved bag
         </button>
         <button type="button" className="ck-back" disabled={busy} onClick={onSwitchToGuestCart}>
-          {busy ? "Switching…" : "Use guest bag"}
+          {busy ? "Switchingâ€¦" : "Use guest bag"}
         </button>
       </div>
     </div>
   );
+}
+
+
+function useKitchenMenuMeals(kitchenId: string, fallbackPhoto: string) {
+  const isCatalogue = isCatalogueKitchenId(kitchenId);
+  const [meals, setMeals] = useState<Meal[]>(() => (isCatalogue ? getKitchenMeals(kitchenId) : []));
+  const [status, setStatus] = useState<KitchenMenuLoadState>(isCatalogue ? "ready" : "loading");
+  const [error, setError] = useState("");
+
+  const load = useCallback(async (signal?: AbortSignal) => {
+    setStatus("loading");
+    setError("");
+    try {
+      const rows = await loadCustomerKitchenMeals(kitchenId, fallbackPhoto, signal);
+      if (signal?.aborted) return;
+      setMeals(rows);
+      setStatus("ready");
+    } catch (err) {
+      if (signal?.aborted) return;
+      setError(err instanceof ApiError ? err.message : "Unable to load menu right now.");
+      setStatus("error");
+    }
+  }, [fallbackPhoto, isCatalogue, kitchenId]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void load(controller.signal);
+    return () => controller.abort();
+  }, [load]);
+
+  return { meals, status, error, reload: () => void load() };
 }
 
 function KitchenMenu({
@@ -2006,9 +2033,10 @@ function KitchenMenu({
   const photo = kitchenPhoto(kitchen, cookLakshmiMenu);
   const ratingDesk = kitchenRatingDesk(kitchen);
   const ratingMobile = kitchenRatingMobile(kitchen);
+  const adminRatingLabel = kitchenAdminRatingLabel(kitchen);
   const hasReviews = kitchenHasReviews(kitchen);
   const showVegetarian = kitchen.isVegetarian === true;
-  const catalogue = useMemo(() => getKitchenMeals(kitchen.id), [kitchen.id]);
+  const { meals: catalogue, status: menuStatus, error: menuError, reload: reloadMenu } = useKitchenMenuMeals(kitchen.id, photo);
 
   const meals = useMemo(() => {
     const needle = query.trim().toLowerCase();
@@ -2072,6 +2100,9 @@ function KitchenMenu({
             <span className="ck-rating-desk">{ratingDesk}</span>
             <span className="ck-rating-m">{ratingMobile}</span>
           </p>
+          {adminRatingLabel ? (
+            <p className="ck-admin-rating">{adminRatingLabel}</p>
+          ) : null}
           <p className="ck-kitchen-verified-by">
             <VerifiedByAahaaIcon />
             Verified by Aahaa
@@ -2139,7 +2170,7 @@ function KitchenMenu({
           <div className="ck-menu-tools">
             <label className="ck-search">
               <SearchIcon />
-              <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search this kitchen’s menu" />
+              <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search this kitchenâ€™s menu" />
             </label>
             <div className="ck-tabs">
               <Chip className="ck-chip--desk" pressed={tab === "all"} onClick={() => setTab("all")}>
@@ -2194,9 +2225,13 @@ function KitchenMenu({
             </section>
           ) : null}
 
-          {catalogue.length === 0 ? (
-            <p className="ck-empty">Menu items for {kitchen.name} will appear here once the kitchen catalogue is added.</p>
-          ) : meals.length === 0 ? (
+          <KitchenMenuStatus
+            status={menuStatus}
+            error={menuError}
+            empty={catalogue.length === 0}
+            onRetry={reloadMenu}
+          />
+          {menuStatus === "ready" && catalogue.length > 0 && meals.length === 0 ? (
             <p className="ck-empty">No dishes match this search.</p>
           ) : null}
         </div>
@@ -2362,7 +2397,8 @@ function MealBagPage({
   onSwitchToGuestCart: () => void;
 }) {
   const { kitchen, routes } = useKitchenFlow();
-  const catalogue = useMemo(() => getKitchenMeals(kitchen.id), [kitchen.id]);
+  const photo = kitchenPhoto(kitchen, cookLakshmiMenu);
+  const { meals: catalogue } = useKitchenMenuMeals(kitchen.id, photo);
 
   const subtotal = bag.reduce((sum, line) => sum + line.meal.price * line.qty, 0);
   const suggestedSnack =
@@ -2558,7 +2594,7 @@ function CheckoutProgress({ step }: { step: 2 | 3 | 4 }) {
         const current = number === step;
         return (
           <li key={label} className={complete ? "is-complete" : current ? "is-current" : undefined}>
-            <span>{complete ? "✓" : number}</span>
+            <span>{complete ? "âœ“" : number}</span>
             <strong>{label}</strong>
           </li>
         );
@@ -2598,7 +2634,7 @@ function CheckoutMealRows({ bag }: { bag: BagLine[] }) {
             <small>{meal.description}</small>
             <small>{meal.pack ?? `${qty} ${qty === 1 ? "serving" : "servings"}`}</small>
           </span>
-          <b>× {qty}</b>
+          <b>Ã— {qty}</b>
           <strong>{formatRupees(meal.price * qty)}</strong>
         </li>
       ))}
@@ -2677,7 +2713,7 @@ function ReviewOrderPage({
                 {kitchen.rating !== null ? (
                   <p className="ck-checkout-rating">
                     <StarIcon /> <strong>{kitchen.rating}</strong>
-                    {kitchen.reviewCount ? ` · ${kitchen.reviewCount} reviews` : null}
+                    {kitchen.reviewCount ? ` Â· ${kitchen.reviewCount} reviews` : null}
                   </p>
                 ) : null}
               </div>
@@ -2692,7 +2728,7 @@ function ReviewOrderPage({
               <p><PinIcon /><span><strong>{stop.name} bus stand</strong><small>Collect near the main entrance.</small></span></p>
               <p><CalendarIcon /><span><small>Date of journey</small><strong>{date}</strong></span></p>
             </div>
-            <p className="ck-selected-pickup-hint"><HelpIcon /> You’ll confirm your contact details in the next step.</p>
+            <p className="ck-selected-pickup-hint"><HelpIcon /> Youâ€™ll confirm your contact details in the next step.</p>
           </section>
 
           <section className="ck-review-note">
@@ -2913,7 +2949,7 @@ function ConfirmPickupPage({
             <section className="ck-collecting-card">
               <div className="ck-pickup-section-icon"><ProfileIcon /></div>
               <div className="ck-pickup-section-content">
-                <h2>Who’s ordering?</h2>
+                <h2>Whoâ€™s ordering?</h2>
                 <div className="ck-ordering-for" role="group" aria-label="Who is ordering">
                   <button
                     type="button"
@@ -2935,7 +2971,7 @@ function ConfirmPickupPage({
                 {orderingFor === "myself" ? (
                   <div className="ck-myself-details">
                     {profileLoading ? (
-                      <p className="ck-myself-status">Loading your registered details…</p>
+                      <p className="ck-myself-status">Loading your registered detailsâ€¦</p>
                     ) : profileMissing ? (
                       <p className="ck-myself-status">
                         Your profile is missing a registered name or mobile number. Update your profile, or choose Someone else.
@@ -2997,7 +3033,7 @@ function ConfirmPickupPage({
               </div>
             </section>
           </div>
-          <label className="ck-pickup-confirm"><input type="checkbox" checked={pickupConfirmed} onChange={(event) => setPickupConfirmed(event.target.checked)} /> I’ve confirmed that my bus stops at this pickup point.</label>
+          <label className="ck-pickup-confirm"><input type="checkbox" checked={pickupConfirmed} onChange={(event) => setPickupConfirmed(event.target.checked)} /> Iâ€™ve confirmed that my bus stops at this pickup point.</label>
         </div>
 
         <aside className="ck-checkout-sidebar">
@@ -3012,11 +3048,11 @@ function ConfirmPickupPage({
               disabled={bag.length === 0 || placingOrder}
               onClick={onContinue}
             >
-              {placingOrder ? "Opening Cashfree…" : <>Continue to payment <ArrowIcon /></>}
+              {placingOrder ? "Placing orderâ€¦" : <>Continue to payment <ArrowIcon /></>}
             </button>
             <p className="ck-bill-after">
               {placingOrder
-                ? "Creating your order and opening Cashfree checkout…"
+                ? "Placing your orderâ€¦"
                 : "Review these details before continuing."}
             </p>
           </section>
@@ -3034,6 +3070,8 @@ function PaymentMethodPage({
   onPay,
   placingOrder,
   placeOrderError,
+  checkoutPaymentMethod,
+  onCheckoutPaymentMethodChange,
 }: {
   bag: BagLine[];
   unpaidOrder: Order | null;
@@ -3041,10 +3079,12 @@ function PaymentMethodPage({
   onPay: () => void;
   placingOrder: boolean;
   placeOrderError: string;
+  checkoutPaymentMethod: "cashfree" | "cash_on_delivery";
+  onCheckoutPaymentMethodChange: (method: "cashfree" | "cash_on_delivery") => void;
 }) {
   const { kitchen } = useKitchenFlow();
   const retryOrder =
-    unpaidOrder && canRetryPayment(unpaidOrder.paymentStatus) ? unpaidOrder : null;
+    unpaidOrder && canRetryPayment(unpaidOrder.paymentStatus, unpaidOrder.paymentMethod) ? unpaidOrder : null;
   const useSavedOrder = Boolean(retryOrder) && bag.length === 0;
   const subtotal = useSavedOrder
     ? retryOrder!.subtotal
@@ -3054,9 +3094,14 @@ function PaymentMethodPage({
     : checkoutTotalFromSubtotal(subtotal);
   const canRetryUnpaid = Boolean(retryOrder);
   const payDisabled = placingOrder || (bag.length === 0 && !canRetryUnpaid);
+  const isCod = checkoutPaymentMethod === "cash_on_delivery";
   const payLabel = placingOrder
-    ? "Opening Cashfree checkout…"
-    : `Pay with Cashfree · ${formatCheckoutMoney(payableTotal)}`;
+    ? isCod
+      ? "Placing COD order\u2026"
+      : "Opening Cashfree checkout\u2026"
+    : isCod
+      ? `Place Cash on Delivery order \u00b7 ${formatCheckoutMoney(payableTotal)}`
+      : `Pay with Cashfree \u00b7 ${formatCheckoutMoney(payableTotal)}`;
   const kitchenLabel = useSavedOrder
     ? (retryOrder!.kitchenName ?? kitchen.name)
     : kitchen.name;
@@ -3071,6 +3116,8 @@ function PaymentMethodPage({
         placeOrderError={placeOrderError}
         payableTotal={payableTotal}
         payDisabled={payDisabled}
+        checkoutPaymentMethod={checkoutPaymentMethod}
+        onCheckoutPaymentMethodChange={onCheckoutPaymentMethodChange}
       />
       <CheckoutBreadcrumbs
         current="Payment"
@@ -3079,29 +3126,65 @@ function PaymentMethodPage({
       />
       <div className="ck-checkout-title-row ck-payment-title-row">
         <div>
-          <h1>Pay with Cashfree</h1>
-          <p>Complete payment securely on Cashfree hosted checkout. Aahaa only marks your order paid after backend verification.</p>
+          <h1>Choose payment method</h1>
+          <p>
+            {isCod
+              ? "Pay cash when your order is collected. Your order will be placed with payment pending until cash is confirmed."
+              : "Complete payment securely on Cashfree hosted checkout. Aahaa only marks your order paid after backend verification."}
+          </p>
         </div>
         <CheckoutProgress step={4} />
       </div>
       <div className="ck-checkout-layout ck-payment-layout">
-        <section className="ck-payment-options ck-cashfree-pay-panel" aria-label="Cashfree payment">
+        <section className="ck-payment-options ck-cashfree-pay-panel" aria-label="Payment method">
           <div className="ck-payment-section-title">
             <span><ShieldIcon /></span>
-            <h2>Cashfree</h2>
-            <small><LockIcon /> Sandbox checkout</small>
+            <h2>Payment method</h2>
+            <small><LockIcon /> {isCod ? "Cash collected on delivery" : "Secure checkout"}</small>
           </div>
           <div className="ck-cashfree-pay-card">
-            <strong>Pay with Cashfree</strong>
-            <p>
-              Tap below to create or reuse your Aahaa order, open a Cashfree payment session for the saved order total,
-              and continue on Cashfree. UPI, cards and net banking are available inside Cashfree checkout.
-            </p>
-            <ul className="ck-cashfree-pay-points">
-              <li>Amount comes from your saved Aahaa order total (subtotal + 18% GST).</li>
-              <li>Retrying payment does not create a duplicate Aahaa order.</li>
-              <li>Success is confirmed only after NestJS verification or webhook.</li>
-            </ul>
+            <fieldset className="ck-payment-method-options" aria-label="Select payment method">
+              <label className="ck-payment-method-option">
+                <input
+                  type="radio"
+                  name="checkout-payment-method"
+                  value="cashfree"
+                  checked={checkoutPaymentMethod === "cashfree"}
+                  onChange={() => onCheckoutPaymentMethodChange("cashfree")}
+                />
+                <span>
+                  <strong>Online payment (Cashfree)</strong>
+                  <small>Pay now using UPI, cards, or net banking on Cashfree.</small>
+                </span>
+              </label>
+              <label className="ck-payment-method-option">
+                <input
+                  type="radio"
+                  name="checkout-payment-method"
+                  value="cash_on_delivery"
+                  checked={checkoutPaymentMethod === "cash_on_delivery"}
+                  onChange={() => onCheckoutPaymentMethodChange("cash_on_delivery")}
+                />
+                <span>
+                  <strong>Cash on Delivery</strong>
+                  <small>Pay cash when your order is collected. Payment stays pending until collection is confirmed.</small>
+                </span>
+              </label>
+            </fieldset>
+
+            {isCod ? (
+              <ul className="ck-cashfree-pay-points">
+                <li>Your order is placed without opening Cashfree.</li>
+                <li>Payment status remains pending until cash is collected and confirmed.</li>
+                <li>Cancelled COD orders that were never collected remain pending.</li>
+              </ul>
+            ) : (
+              <ul className="ck-cashfree-pay-points">
+                <li>Amount comes from your saved Aahaa order total (subtotal + 18% GST).</li>
+                <li>Retrying payment does not create a duplicate Aahaa order.</li>
+                <li>Success is confirmed only after NestJS verification or webhook.</li>
+              </ul>
+            )}
             {placeOrderError ? <p className="ck-place-order-error" role="alert">{placeOrderError}</p> : null}
             <button
               className="ck-checkout-primary-button ck-cashfree-pay-button"
@@ -3112,14 +3195,24 @@ function PaymentMethodPage({
               {payLabel} {placingOrder ? null : <ArrowIcon />}
             </button>
             {placingOrder ? (
-              <p className="ck-bill-after" aria-live="polite">Creating payment session and opening Cashfree…</p>
+              <p className="ck-bill-after" aria-live="polite">
+                {isCod ? "Placing your Cash on Delivery order\u2026" : "Creating payment session and opening Cashfree\u2026"}
+              </p>
             ) : (
-              <p className="ck-bill-after">You will leave this page briefly for Cashfree hosted checkout.</p>
+              <p className="ck-bill-after">
+                {isCod
+                  ? "You will confirm cash payment when the order is collected."
+                  : "You will leave this page briefly for Cashfree hosted checkout."}
+              </p>
             )}
           </div>
           <p className="ck-payment-secure">
             <LockIcon />
-            <span><strong>100% secure payments.</strong> Card and UPI details are entered only on Cashfree.</span>
+            <span>
+              {isCod
+                ? <><strong>Cash collected at handoff.</strong> Aahaa records collection only after rider or admin confirmation.</>
+                : <><strong>100% secure payments.</strong> Card and UPI details are entered only on Cashfree.</>}
+            </span>
           </p>
         </section>
 
@@ -3136,9 +3229,6 @@ function PaymentMethodPage({
             ) : (
               <CheckoutTotals subtotal={subtotal} />
             )}
-            <p className="ck-bill-after">Amount charged by Cashfree matches this saved Aahaa order total.</p>
-          </section>
-          <section className="ck-payment-help">
             <span><HeadsetIcon /></span>
             <div><strong>Need help with payment?</strong><small>Our support team is here to help you with any payment issues.</small><button className="ck-checkout-help" type="button"><HelpIcon />Help &amp; support</button></div>
           </section>
@@ -3153,12 +3243,12 @@ function CheckoutOrderItemRows({ order }: { order: Order }) {
     <ul className="ck-checkout-meals">
       {order.items.map((item) => (
         <li key={item.id}>
-          <img src={orderMealPhoto(item.dishCode, order.kitchenId)} alt="" />
+          <img src={orderMealPhoto(item.dishCode, order.kitchenId, (item as { imageUrl?: string | null; photoUrl?: string | null }).imageUrl ?? (item as { imageUrl?: string | null; photoUrl?: string | null }).photoUrl ?? null)} alt="" />
           <span>
             <strong>{item.dishName}</strong>
             <small>{`${item.quantity} ${item.quantity === 1 ? "serving" : "servings"}`}</small>
           </span>
-          <b>× {item.quantity}</b>
+          <b>Ã— {item.quantity}</b>
           <strong>{formatRupees(item.lineTotal)}</strong>
         </li>
       ))}
@@ -3185,6 +3275,8 @@ function MobilePaymentView({
   placeOrderError,
   payableTotal,
   payDisabled,
+  checkoutPaymentMethod,
+  onCheckoutPaymentMethodChange,
 }: {
   bag: BagLine[];
   unpaidOrder: Order | null;
@@ -3193,10 +3285,12 @@ function MobilePaymentView({
   placeOrderError: string;
   payableTotal: number;
   payDisabled: boolean;
+  checkoutPaymentMethod: "cashfree" | "cash_on_delivery";
+  onCheckoutPaymentMethodChange: (method: "cashfree" | "cash_on_delivery") => void;
 }) {
   const { kitchen } = useKitchenFlow();
   const retryOrder =
-    unpaidOrder && canRetryPayment(unpaidOrder.paymentStatus) ? unpaidOrder : null;
+    unpaidOrder && canRetryPayment(unpaidOrder.paymentStatus, unpaidOrder.paymentMethod) ? unpaidOrder : null;
   const useSavedOrder = Boolean(retryOrder) && bag.length === 0;
   const itemCount = useSavedOrder
     ? retryOrder!.itemCount
@@ -3205,12 +3299,17 @@ function MobilePaymentView({
     ? retryOrder!.items.map((item) => item.dishName).join(", ")
     : bag.map(({ meal }) => meal.name).join(", ");
   const kitchenName = useSavedOrder ? (retryOrder!.kitchenName ?? kitchen.name) : kitchen.name;
+  const isCod = checkoutPaymentMethod === "cash_on_delivery";
 
   return (
     <div className="ck-mobile-payment">
       <div className="ck-mobile-payment-heading">
-        <h1>Pay with Cashfree</h1>
-        <p>Secure Cashfree hosted checkout for your Aahaa order.</p>
+        <h1>Choose payment method</h1>
+        <p>
+          {isCod
+            ? "Pay cash when your order is collected."
+            : "Secure Cashfree hosted checkout for your Aahaa order."}
+        </p>
       </div>
       <section className="ck-mobile-payment-order" aria-label="Order summary">
         <img src={kitchenPhoto(kitchen, paymentKitchen)} alt="" />
@@ -3225,24 +3324,53 @@ function MobilePaymentView({
       </section>
 
       <section className="ck-mobile-payment-section ck-cashfree-pay-card">
-        <h2>Cashfree</h2>
-        <p>UPI, cards and net banking open inside Cashfree after you tap Pay with Cashfree.</p>
-        <ul className="ck-cashfree-pay-points">
-          <li>Uses your saved Aahaa order total</li>
-          <li>No duplicate order on retry</li>
-          <li>Paid only after backend verification</li>
-        </ul>
+        <h2>Payment method</h2>
+        <fieldset className="ck-payment-method-options" aria-label="Select payment method">
+          <label className="ck-payment-method-option">
+            <input
+              type="radio"
+              name="checkout-payment-method-mobile"
+              value="cashfree"
+              checked={checkoutPaymentMethod === "cashfree"}
+              onChange={() => onCheckoutPaymentMethodChange("cashfree")}
+            />
+            <span>
+              <strong>Online payment (Cashfree)</strong>
+              <small>UPI, cards and net banking.</small>
+            </span>
+          </label>
+          <label className="ck-payment-method-option">
+            <input
+              type="radio"
+              name="checkout-payment-method-mobile"
+              value="cash_on_delivery"
+              checked={checkoutPaymentMethod === "cash_on_delivery"}
+              onChange={() => onCheckoutPaymentMethodChange("cash_on_delivery")}
+            />
+            <span>
+              <strong>Cash on Delivery</strong>
+              <small>Pay cash when collected.</small>
+            </span>
+          </label>
+        </fieldset>
+        <p>
+          {isCod
+            ? "Payment stays pending until cash collection is confirmed by the assigned rider or an authorized admin."
+            : "UPI, cards and net banking open inside Cashfree after you tap Pay with Cashfree."}
+        </p>
       </section>
 
       <footer className="ck-mobile-payment-footer">
         <div>
           <strong>{formatCheckoutMoney(payableTotal)}</strong>
           <span>{itemCount} items</span>
-          <small>Cashfree sandbox</small>
+          <small>{isCod ? "Cash on Delivery" : "Cashfree sandbox"}</small>
         </div>
         {placeOrderError ? <p className="ck-place-order-error" role="alert">{placeOrderError}</p> : null}
         <button type="button" disabled={payDisabled} onClick={onPay}>
-          {placingOrder ? "Opening Cashfree…" : <>Pay with Cashfree <ArrowIcon /></>}
+          {placingOrder
+            ? (isCod ? "Placing COD order\u2026" : "Opening Cashfree\u2026")
+            : (isCod ? <>Place COD order <ArrowIcon /></> : <>Pay with Cashfree <ArrowIcon /></>)}
         </button>
       </footer>
     </div>
@@ -3279,7 +3407,7 @@ function MobilePaymentStatusPage({
         description: "",
         qty: item.quantity,
         lineTotal: item.lineTotal,
-        photo: orderMealPhoto(item.dishCode, order.kitchenId),
+        photo: orderMealPhoto(item.dishCode, order.kitchenId, (item as { imageUrl?: string | null; photoUrl?: string | null }).imageUrl ?? (item as { imageUrl?: string | null; photoUrl?: string | null }).photoUrl ?? null),
       }))
     : bag.map(({ meal, qty }) => ({
         key: meal.id,
@@ -3299,7 +3427,7 @@ function MobilePaymentStatusPage({
   ).toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" });
   const pickupName = order?.pickupStopName ?? stop.name;
   const pickupTime = order?.pickupTime ?? stop.time;
-  const orderNumber = order?.orderNumber ? `#${order.orderNumber}` : "Saving…";
+  const orderNumber = order?.orderNumber ? `#${order.orderNumber}` : "Savingâ€¦";
   const kitchenName = order?.kitchenName ?? kitchen.name;
 
   return (
@@ -3318,7 +3446,7 @@ function MobilePaymentStatusPage({
         <div className="ck-payment-status-printer" />
         <article className="ck-payment-status-paper">
           <header className="ck-payment-status-paper-header">
-            <strong>aahaa<span>⌣</span></strong>
+            <strong>aahaa<span>âŒ£</span></strong>
             <span>Trip Food Order<small>{orderNumber}</small><small>{date}, {pickupTime}</small></span>
           </header>
 
@@ -3365,7 +3493,7 @@ function MobilePaymentStatusPage({
         <ol>
           <li className="is-complete"><span><CheckIcon /></span><strong>Order<br />placed</strong><small>Just now</small></li>
           <li className="is-complete"><span><CheckIcon /></span><strong>Order<br />saved</strong><small>Just now</small></li>
-          <li className="is-current"><span>↻</span><strong>Generating<br />your bill...</strong></li>
+          <li className="is-current"><span>â†»</span><strong>Generating<br />your bill...</strong></li>
           <li><span><NoteIcon /></span><strong>Bill<br />ready</strong></li>
         </ol>
         <p>Please keep this screen open while we prepare your invoice</p>
@@ -3374,9 +3502,11 @@ function MobilePaymentStatusPage({
   );
 }
 
-function orderMealPhoto(dishCode: string, kitchenId: string): string {
+function orderMealPhoto(dishCode: string, kitchenId: string, imageUrl?: string | null): string {
+  const explicit = imageUrl?.trim();
+  if (explicit) return explicit;
   const meal = getKitchenMeals(kitchenId).find((row) => row.id === dishCode);
-  return meal?.photo ?? LAKSHMI_MEALS[0]?.photo ?? "";
+  return meal?.photo ?? "";
 }
 
 function PaymentReturnPage({
@@ -3401,7 +3531,7 @@ function PaymentReturnPage({
           ? "refunded"
           : "checking",
   );
-  const [message, setMessage] = useState("Verifying your payment with Cashfree…");
+  const [message, setMessage] = useState("Verifying your payment with Cashfreeâ€¦");
   const [verifiedOrder, setVerifiedOrder] = useState<Order | null>(order);
 
   useEffect(() => {
@@ -3423,7 +3553,7 @@ function PaymentReturnPage({
         if (nextStatus === "paid") {
           setStatus("paid");
           setMessage(paymentStatusSummary("paid"));
-          // Continue the normal success path: Preparing invoice → Order summary.
+          // Continue the normal success path: Preparing invoice â†’ Order summary.
           navigate(withOrderId(postPaymentPreparingRoute(routes), orderId));
           return;
         }
@@ -3475,7 +3605,7 @@ function PaymentReturnPage({
       <section className="ck-pickup-summary" style={{ maxWidth: 520 }}>
         <h2><BagIcon /> <span>Order {verifiedOrder?.orderNumber ? `#${verifiedOrder.orderNumber}` : ""}</span></h2>
         <p className="ck-bill-after">
-          Amount: {formatCheckoutMoney(verifiedOrder?.total ?? order?.total ?? 0)} · Status:{" "}
+          Amount: {formatCheckoutMoney(verifiedOrder?.total ?? order?.total ?? 0)} Â· Status:{" "}
           <strong>{paymentStatusLabel(verifiedOrder?.paymentStatus ?? order?.paymentStatus ?? status)}</strong>
         </p>
         {retryError ? <p className="ck-place-order-error" role="alert">{retryError}</p> : null}
@@ -3496,7 +3626,7 @@ function PaymentReturnPage({
               disabled={retrying}
               onClick={onRetryPayment}
             >
-              {retrying ? "Starting checkout…" : "Retry payment"}
+              {retrying ? "Starting checkoutâ€¦" : "Retry payment"}
             </button>
           ) : null}
           <button
@@ -3540,7 +3670,7 @@ function PreparingInvoicePage({
         name: item.dishName,
         qty: item.quantity,
         lineTotal: item.lineTotal,
-        photo: orderMealPhoto(item.dishCode, order.kitchenId),
+        photo: orderMealPhoto(item.dishCode, order.kitchenId, (item as { imageUrl?: string | null; photoUrl?: string | null }).imageUrl ?? (item as { imageUrl?: string | null; photoUrl?: string | null }).photoUrl ?? null),
         pack: `${item.quantity} serving${item.quantity === 1 ? "" : "s"}`,
       }))
     : bag.map(({ meal, qty }) => ({
@@ -3554,7 +3684,7 @@ function PreparingInvoicePage({
   const subtotal = order?.subtotal ?? bag.reduce((sum, line) => sum + line.meal.price * line.qty, 0);
   const gst = order?.taxAmount ?? checkoutGstFromSubtotal(subtotal);
   const total = order?.total ?? checkoutTotalFromSubtotal(subtotal);
-  const orderNumber = order?.orderNumber ? `#${order.orderNumber}` : "Saving…";
+  const orderNumber = order?.orderNumber ? `#${order.orderNumber}` : "Savingâ€¦";
 
   useEffect(() => {
     if (!orderId || !isPaid) return;
@@ -3672,15 +3802,15 @@ function PreparingInvoicePage({
           <span className="ck-invoice-spinner" />
           <span>
             <strong>{printDone ? "Invoice ready" : "Generating bill..."}</strong>
-            <small>{printDone ? "Opening your order summary…" : "This may take a few seconds."}</small>
+            <small>{printDone ? "Opening your order summaryâ€¦" : "This may take a few seconds."}</small>
           </span>
         </div>
       </section>
       <ol className="ck-invoice-progress" aria-label="Order progress">
         <li className="is-complete"><span><CheckIcon /></span><strong>Order placed</strong><small>Just now</small></li>
         <li className="is-current"><span><NoteIcon /></span><strong>Generating invoice</strong><small>Just a moment...</small></li>
-        <li><span><BoxIcon /></span><strong>Confirming order</strong><small>—</small></li>
-        <li><span><DeliveryIcon /></span><strong>Ready for pickup</strong><small>—</small></li>
+        <li><span><BoxIcon /></span><strong>Confirming order</strong><small>â€”</small></li>
+        <li><span><DeliveryIcon /></span><strong>Ready for pickup</strong><small>â€”</small></li>
       </ol>
       <p className="ck-invoice-warning"><AlertIcon /><span><strong>Please don't refresh or close this page.</strong><small>We're finalizing your invoice and order details.</small></span></p>
     </main>
@@ -3717,7 +3847,7 @@ function OrderSummaryPage({
         name: item.dishName,
         qty: item.quantity,
         lineTotal: item.lineTotal,
-        photo: orderMealPhoto(item.dishCode, order.kitchenId),
+        photo: orderMealPhoto(item.dishCode, order.kitchenId, (item as { imageUrl?: string | null; photoUrl?: string | null }).imageUrl ?? (item as { imageUrl?: string | null; photoUrl?: string | null }).photoUrl ?? null),
         pack: `${item.quantity} serving${item.quantity === 1 ? "" : "s"}`,
       }))
     : bag.map(({ meal, qty }) => ({
@@ -3747,10 +3877,10 @@ function OrderSummaryPage({
   const pickupTime = order?.pickupTime ?? stop.time;
   const savedBusNumber = order?.busNumber ?? busNumber;
   const savedSeatNumber = order?.seatNumber ?? seatNumber;
-  const journeyLabel = `${order?.journeyFrom ?? journey.from} → ${order?.journeyTo ?? journey.to}`;
-  const orderNumber = order?.orderNumber ? `#${order.orderNumber}` : "—";
+  const journeyLabel = `${order?.journeyFrom ?? journey.from} â†’ ${order?.journeyTo ?? journey.to}`;
+  const orderNumber = order?.orderNumber ? `#${order.orderNumber}` : "â€”";
   const paymentPaid = isPaymentPaid(order?.paymentStatus);
-  const canRetry = canRetryPayment(order?.paymentStatus);
+  const canRetry = canRetryPayment(order?.paymentStatus, order?.paymentMethod);
 
   return (
     <main className="ck-main ck-order-summary-main">
@@ -3769,7 +3899,7 @@ function OrderSummaryPage({
           <p>
             {order
               ? paymentStatusSummary(order.paymentStatus)
-              : "Loading your saved order…"}
+              : "Loading your saved orderâ€¦"}
           </p>
         </div>
       </header>
@@ -3818,8 +3948,8 @@ function OrderSummaryPage({
             <ol>
               <li className="is-complete"><span><CheckIcon /></span><strong>Order placed</strong><small>Saved</small><p>Your order has been received.</p></li>
               <li className="is-current"><span><NoteIcon /></span><strong>Preparing</strong><small>{pickupTime}</small><p>Home cook is preparing your food.</p></li>
-              <li><span><BoxIcon /></span><strong>Packed &amp; ready</strong><small>—</small><p>Your food will be packed shortly.</p></li>
-              <li><span><BusIcon /></span><strong>Pickup at {pickupStop} bus stand</strong><small>—</small><p>Collect at your selected stop.</p></li>
+              <li><span><BoxIcon /></span><strong>Packed &amp; ready</strong><small>â€”</small><p>Your food will be packed shortly.</p></li>
+              <li><span><BusIcon /></span><strong>Pickup at {pickupStop} bus stand</strong><small>â€”</small><p>Collect at your selected stop.</p></li>
             </ol>
           </section>
           <div className="ck-order-actions">
@@ -3888,7 +4018,7 @@ function MobileOrderComplete({
   const itemCount = order?.itemCount ?? bag.reduce((sum, line) => sum + line.qty, 0);
   const journeyDate = date.split("-").join(" ");
   const orderId = order?.id ?? orderIdFromLocationSearch() ?? readActiveOrderId();
-  const orderNumber = order?.orderNumber ? `#${order.orderNumber}` : "—";
+  const orderNumber = order?.orderNumber ? `#${order.orderNumber}` : "â€”";
   const orderKitchen =
     getMenuKitchenFallback(order?.kitchenId ?? kitchen.id) ?? kitchen;
   const kitchenName = order?.kitchenName ?? orderKitchen.name;
@@ -3900,7 +4030,7 @@ function MobileOrderComplete({
         name: item.dishName,
         qty: item.quantity,
         lineTotal: item.lineTotal,
-        photo: orderMealPhoto(item.dishCode, order.kitchenId),
+        photo: orderMealPhoto(item.dishCode, order.kitchenId, (item as { imageUrl?: string | null; photoUrl?: string | null }).imageUrl ?? (item as { imageUrl?: string | null; photoUrl?: string | null }).photoUrl ?? null),
       }))
     : bag.map(({ meal, qty }) => ({
         key: meal.id,
@@ -4020,7 +4150,7 @@ function MobileOrderInvoice({
   const itemCount = order?.itemCount ?? bag.reduce((sum, line) => sum + line.qty, 0);
   const gst = order?.taxAmount ?? checkoutGstFromSubtotal(subtotal);
   const total = order?.total ?? checkoutTotalFromSubtotal(subtotal);
-  const orderNumber = order?.orderNumber ?? "—";
+  const orderNumber = order?.orderNumber ?? "â€”";
   const orderId = order?.id ?? orderIdFromLocationSearch() ?? readActiveOrderId();
   const paymentLabel = paymentMethod === "google-pay"
     ? "Google Pay"
@@ -4072,7 +4202,7 @@ function MobileOrderInvoice({
 
       <article className="ck-mobile-invoice-card">
         <header className="ck-mobile-invoice-brand">
-          <strong>aahaa<span>⌣</span></strong>
+          <strong>aahaa<span>âŒ£</span></strong>
           <div><b>TAX INVOICE</b><small>Homemade Food For Your Journey</small></div>
         </header>
         <dl className="ck-mobile-invoice-meta">
@@ -4155,9 +4285,9 @@ type TrackTimelineStage = {
 };
 
 function formatTrackClock(iso: string | null | undefined): string {
-  if (!iso) return "—";
+  if (!iso) return "â€”";
   const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return "—";
+  if (Number.isNaN(date.getTime())) return "â€”";
   return date.toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit", hour12: true });
 }
 
@@ -4214,21 +4344,21 @@ function buildTrackTimeline(
       title: "Preparing",
       description: "Home cook is preparing your food.",
       state: stageState(2),
-      timeLabel: "—",
+      timeLabel: "â€”",
     },
     {
       id: "on_the_way",
       title: "On the way",
-      description: `Your order is on the way from the cook’s kitchen to ${pickupStop}.`,
+      description: `Your order is on the way from the cookâ€™s kitchen to ${pickupStop}.`,
       state: stageState(3),
-      timeLabel: "—",
+      timeLabel: "â€”",
     },
     {
       id: "arriving",
       title: "Arriving at pickup point",
       description: "We will notify you once it reaches the pickup point.",
       state: stageState(4),
-      timeLabel: "—",
+      timeLabel: "â€”",
     },
   ];
 }
@@ -4247,7 +4377,7 @@ function TrackOrderPage({ order, bag, stop }: {
         name: item.dishName,
         qty: item.quantity,
         lineTotal: item.lineTotal,
-        photo: orderMealPhoto(item.dishCode, order.kitchenId),
+        photo: orderMealPhoto(item.dishCode, order.kitchenId, (item as { imageUrl?: string | null; photoUrl?: string | null }).imageUrl ?? (item as { imageUrl?: string | null; photoUrl?: string | null }).photoUrl ?? null),
         pack: `${item.quantity} serving${item.quantity === 1 ? "" : "s"}`,
       }))
     : bag.map(({ meal, qty }) => ({
@@ -4263,10 +4393,10 @@ function TrackOrderPage({ order, bag, stop }: {
   // Prefer the order snapshot so later journey edits never rewrite a placed order's map.
   const journeyFrom = order?.journeyFrom?.trim() || "";
   const journeyTo = order?.journeyTo?.trim() || "";
-  // Show the exact saved pickup name (Bangalore) — do not rename for display.
+  // Show the exact saved pickup name (Bangalore) â€” do not rename for display.
   const pickupStop = order?.pickupStopName?.trim() || stop.name || FIXED_PICKUP_POINT;
   const pickupDetail = stop.detail;
-  const orderNumber = order?.orderNumber ? `#${order.orderNumber}` : "—";
+  const orderNumber = order?.orderNumber ? `#${order.orderNumber}` : "â€”";
   const summaryPath = orderId ? withOrderId(routes.orderSummary, orderId) : routes.orderSummary;
   const status = order?.status;
   const badge = trackStatusBadge(status);
@@ -4342,7 +4472,7 @@ function TrackOrderPage({ order, bag, stop }: {
           lastCourierRef.current = next;
           setCourierGps(next);
         } else {
-          // active:false — clear immediately; never keep stale coords as live.
+          // active:false â€” clear immediately; never keep stale coords as live.
           lastCourierRef.current = null;
           setGpsMoved(false);
           setCourierGps(null);
@@ -4431,9 +4561,9 @@ function TrackOrderPage({ order, bag, stop }: {
 
           <section className="ck-track-journey-card">
             <h2>Saved journey</h2>
-            <p><span>From</span><strong>{journeyFrom || "—"}</strong></p>
+            <p><span>From</span><strong>{journeyFrom || "â€”"}</strong></p>
             <p><span>Pickup</span><strong>{pickupStop}</strong></p>
-            <p><span>To</span><strong>{journeyTo || "—"}</strong></p>
+            <p><span>To</span><strong>{journeyTo || "â€”"}</strong></p>
             <small>{pickupDetail}</small>
             {journeyMissing ? (
               <p className="ck-track-journey-missing">
@@ -4447,7 +4577,7 @@ function TrackOrderPage({ order, bag, stop }: {
             <span>
               <small>Delivery partner</small>
               <strong>Arun Kumar</strong>
-              <small className="ck-track-rating">★ 4.8&nbsp; | &nbsp;1,250+ deliveries</small>
+              <small className="ck-track-rating">â˜… 4.8&nbsp; | &nbsp;1,250+ deliveries</small>
               <small className="ck-track-partner-note">{partnerNote}</small>
             </span>
             <a href="tel:+919876543210" aria-label="Call delivery partner"><PhoneIcon /></a>
@@ -4456,8 +4586,8 @@ function TrackOrderPage({ order, bag, stop }: {
 
         <TrackOrderMap
           points={journeyPoints}
-          fromLabel={journeyFrom || "—"}
-          toLabel={journeyTo || "—"}
+          fromLabel={journeyFrom || "â€”"}
+          toLabel={journeyTo || "â€”"}
           pickupLabel={pickupStop}
           missingCoordLabels={missingCoords}
           journeyMissing={journeyMissing}
@@ -4513,7 +4643,7 @@ function MealBagErrorToast({ message, onClose }: { message: string; onClose: () 
       <div className="ck-bag-error-card">
         <p>{message}</p>
         <button type="button" aria-label="Dismiss" onClick={onClose}>
-          ×
+          Ã—
         </button>
       </div>
     </div>
@@ -4567,7 +4697,7 @@ function MealBagAddedToast({ meal, onClose }: { meal: Meal; onClose: () => void 
         }}
       >
         <button className="ck-bag-added-close" type="button" aria-label="Close" onClick={beginClose}>
-          ×
+          Ã—
         </button>
         <span
           className={`ck-bag-added-photo${mealBagShowsSteam(meal) ? " ck-bag-added-photo--hot" : ""} is-serve`}
@@ -4609,7 +4739,7 @@ function MealBagStepper({
   return (
     <div className="ck-stepper ck-bag-stepper">
       <button type="button" aria-label={`Remove ${name}`} onClick={() => onQty(qty - 1)}>
-        −
+        âˆ’
       </button>
       <span key={plusKey || `q-${qty}`} className={plusKey ? "is-bump" : undefined}>
         {qty}
@@ -4651,14 +4781,16 @@ function MealCard({
         <button type="button" className="ck-meal-photo-btn" aria-label={`Open ${meal.name}`} onClick={openDetail}>
           <img src={meal.photo} alt="" />
         </button>
-        <VegMark />
+        <MealDietMark isVegetarian={meal.isVegetarian} />
       </div>
       <h3>{meal.name}</h3>
       <p>{meal.description}</p>
-      <p className="ck-meal-meta">
-        <StarIcon />
-        {meal.rating} ({meal.reviews}) · 1 serving
-      </p>
+      {meal.reviews > 0 ? (
+        <p className="ck-meal-meta">
+          <StarIcon />
+          {meal.rating} ({meal.reviews}) ? 1 serving
+        </p>
+      ) : null}
       <p className="ck-meal-price">{formatRupees(meal.price)}</p>
       <div className="ck-meal-actions">
         <button className="ck-details" type="button" onClick={openDetail}>
@@ -4692,13 +4824,15 @@ function SnackCard({
       <div>
         <div className="ck-snack-top">
           <h3>{meal.name}</h3>
-          <VegMark />
+          <MealDietMark isVegetarian={meal.isVegetarian} />
         </div>
         <p>{meal.pack}</p>
-        <p className="ck-meal-meta">
-          <StarIcon />
-          {meal.rating} ({meal.reviews})
-        </p>
+        {meal.reviews > 0 ? (
+          <p className="ck-meal-meta">
+            <StarIcon />
+            {meal.rating} ({meal.reviews})
+          </p>
+        ) : null}
         <p className="ck-meal-price">{formatRupees(meal.price)}</p>
         <div className="ck-meal-actions">
           <button className="ck-details" type="button" onClick={openDetail}>
@@ -4731,7 +4865,7 @@ function SnackSideRow({
       <div className="ck-snack-side-copy">
         <strong>{meal.name}</strong>
         <p>
-          {meal.pack ? `${meal.pack} · ` : null}
+          {meal.pack ? `${meal.pack} Â· ` : null}
           {formatRupees(meal.price)}
         </p>
         <button className="ck-details" type="button" onClick={openDetail}>
@@ -4747,7 +4881,7 @@ function Stepper({ name, qty, onQty }: { name: string; qty: number; onQty: (qty:
   return (
     <div className="ck-stepper">
       <button type="button" aria-label={`Remove ${name}`} onClick={() => onQty(qty - 1)}>
-        −
+        âˆ’
       </button>
       <span>{qty}</span>
       <button type="button" aria-label={`Add ${name}`} onClick={() => onQty(qty + 1)}>
@@ -4850,7 +4984,7 @@ function mealDetailCopy(meal: Meal) {
     lead: meal.description,
     mobileLead: meal.description,
     about: meal.pack
-      ? `${meal.description}. Packed as a ${meal.pack.toLowerCase()} — freshly made and ready for your journey.`
+      ? `${meal.description}. Packed as a ${meal.pack.toLowerCase()} â€” freshly made and ready for your journey.`
       : `${meal.description}. Freshly made in a home kitchen and packed carefully for pickup on your journey.`,
     ingredients: meal.description,
     servingPrimary,
@@ -4858,24 +4992,24 @@ function mealDetailCopy(meal: Meal) {
     portionLabel: meal.pack ?? "1 Serving",
     includesHeading: meal.category === "snacks" ? "Included in this pack" : "Included in this meal",
     aboutHeading: meal.category === "snacks" ? "About this snack" : "About this meal",
-    deskReviews: [
-      { name: "Ananya", rating: "5.0", text: "Fresh and flavourful — perfect for the bus ride." },
+    deskReviews: meal.reviews > 0 ? [
+      { name: "Ananya", rating: "5.0", text: "Fresh and flavourful ? perfect for the bus ride." },
       { name: "Ravi", rating: "4.5", text: "Tastes like home. Mild spice and packed well for pickup." },
-    ] as const,
-    mobileReviews: [
+    ] as const : [] as const,
+    mobileReviews: meal.reviews > 0 ? [
       {
         name: "Prasanth S",
         date: "12 Oct 2026",
-        text: "Very tasty and fresh. Perfect for travel — flavourful and not too spicy.",
+        text: "Very tasty and fresh. Perfect for travel ? flavourful and not too spicy.",
       },
       {
         name: "Priya A",
         date: "16 Oct 2026",
         text: "Homestyle taste and packed carefully. Would order again for the journey.",
       },
-    ] as const,
-    mobileReviewHead: `Reviews ( ${meal.reviews} )`,
-    mobileReviewScore: `${meal.rating} ( ${meal.reviews}+ )`,
+    ] as const : [] as const,
+    mobileReviewHead: meal.reviews > 0 ? `Reviews ( ${meal.reviews} )` : "Reviews",
+    mobileReviewScore: meal.reviews > 0 ? `${meal.rating} ( ${meal.reviews}+ )` : "No reviews yet",
   };
 }
 
@@ -4895,8 +5029,13 @@ function FoodDetail({
   stop: ReturnType<typeof pickupMeta>;
 }) {
   const { kitchen, routes } = useKitchenFlow();
-  const catalogue = getKitchenMeals(kitchen.id);
-  const meal = catalogue.find((item) => item.id === mealId) ?? null;
+  const isCatalogue = isCatalogueKitchenId(kitchen.id);
+  const catalogueMeal = isCatalogue ? (getKitchenMeals(kitchen.id).find((item) => item.id === mealId) ?? null) : null;
+  const [dynamicMeal, setDynamicMeal] = useState<Meal | null>(null);
+  const [dynamicMealStatus, setDynamicMealStatus] = useState<"idle" | "loading" | "ready" | "error" | "not-found">(
+    isCatalogue ? "ready" : "loading",
+  );
+  const meal = isCatalogue ? catalogueMeal : dynamicMeal;
   const qty = meal ? bag.find((line) => line.meal.id === meal.id)?.qty ?? 0 : 0;
   const displayQty = qty > 0 ? qty : 1;
   const [activeThumb, setActiveThumb] = useState(0);
@@ -4924,21 +5063,48 @@ function FoodDetail({
         : "Allergen information not provided by the kitchen."
       : currentFacts?.status === "error"
         ? "Unable to load allergen information."
-        : "Loading allergen information…";
+        : "Loading allergen information?";
   const spiceText =
     currentFacts?.status === "loaded"
       ? currentFacts.spiceLevel ?? "Not specified"
       : currentFacts?.status === "error"
         ? "Unable to load"
-        : "Loading…";
+        : "Loading?";
 
   useEffect(() => {
     setActiveThumb(0);
   }, [mealId]);
 
   useEffect(() => {
-    if (!meal) navigate(routes.menu);
-  }, [meal, routes.menu]);
+    if (isCatalogue) {
+      if (!catalogueMeal) navigate(routes.menu);
+      return;
+    }
+    const controller = new AbortController();
+    setDynamicMealStatus("loading");
+    setDynamicMeal(null);
+    void loadCustomerKitchenMeal(kitchen.id, mealId, kitchenPhoto(kitchen, cookLakshmiMenu), controller.signal)
+      .then((loadedMeal) => {
+        if (controller.signal.aborted) return;
+        if (!loadedMeal) {
+          setDynamicMealStatus("not-found");
+          navigate(routes.menu);
+          return;
+        }
+        setDynamicMeal(loadedMeal);
+        setDynamicMealStatus("ready");
+      })
+      .catch((err) => {
+        if (controller.signal.aborted) return;
+        if (err instanceof ApiError && err.status === 404) {
+          setDynamicMealStatus("not-found");
+          navigate(routes.menu);
+          return;
+        }
+        setDynamicMealStatus("error");
+      });
+    return () => controller.abort();
+  }, [isCatalogue, catalogueMeal, kitchen.id, mealId, routes.menu]);
 
   useEffect(() => {
     if (!meal) return;
@@ -4974,13 +5140,24 @@ function FoodDetail({
     return () => controller.abort();
   }, [kitchen.id, meal?.id]);
 
+  if (!isCatalogue && dynamicMealStatus === "loading") {
+    return <main className="ck-main ck-main--meal"><p className="ck-empty">Loading dish?</p></main>;
+  }
+  if (!isCatalogue && dynamicMealStatus === "error") {
+    return (
+      <main className="ck-main ck-main--meal">
+        <p className="ck-empty">Unable to load dish right now.</p>
+        <button type="button" className="ck-back" onClick={() => navigate(routes.menu)}>Back to menu</button>
+      </main>
+    );
+  }
   if (!meal || !copy) return null;
 
   return (
     <main className="ck-main ck-main--meal">
       <div className="ck-crumbs ck-crumbs--meal">
         <button className="ck-back" type="button" onClick={() => navigate(routes.menu)}>
-          ← Back to menu
+          â† Back to menu
         </button>
       </div>
 
@@ -5008,18 +5185,24 @@ function FoodDetail({
         </div>
 
         <div className="ck-meal-info">
-          <em className="ck-meal-veg">
-            <LeafIcon />
-            Vegetarian
-          </em>
+          {meal.isVegetarian === false ? (
+            <em className="ck-meal-veg ck-meal-veg--nonveg">Non-vegetarian</em>
+          ) : meal.isVegetarian === true || meal.isVegetarian === undefined ? (
+            <em className="ck-meal-veg">
+              <LeafIcon />
+              Vegetarian
+            </em>
+          ) : null}
           <h1>{copy.title}</h1>
           <button className="ck-meal-by" type="button" onClick={() => navigate(routes.menu)}>
             By {kitchen.name}
           </button>
-          <p className="ck-rating">
-            <StarIcon />
-            {meal.rating} · {meal.reviews} reviews
-          </p>
+          {meal.reviews > 0 ? (
+            <p className="ck-rating">
+              <StarIcon />
+              {meal.rating} ({meal.reviews} reviews)
+            </p>
+          ) : null}
           <p className="ck-meal-lead">{copy.lead}</p>
 
           <div className="ck-meal-price-row">
@@ -5066,7 +5249,7 @@ function FoodDetail({
                 {currentFacts?.status === "loaded" && currentFacts.spiceLevel ? (
                   <>
                     <span className="ck-meal-chili" aria-hidden="true">
-                      🌶️
+                      ðŸŒ¶ï¸
                     </span>
                     {spiceText}
                   </>
@@ -5083,7 +5266,7 @@ function FoodDetail({
               <span>
                 <strong>Pickup at {stop.name} bus stand</strong>
                 <em>
-                  {formatBannerDate(journey.date)} · {stop.time}
+                  {formatBannerDate(journey.date)} Â· {stop.time}
                 </em>
               </span>
             </p>
@@ -5091,7 +5274,7 @@ function FoodDetail({
               <span>Quantity</span>
               <div className="ck-meal-qty-box">
                 <button type="button" aria-label={`Remove ${meal.name}`} onClick={() => setQty(meal.id, Math.max(0, displayQty - 1))}>
-                  −
+                  âˆ’
                 </button>
                 <em>{displayQty}</em>
                 <button
@@ -5108,7 +5291,7 @@ function FoodDetail({
               type="button"
               onClick={() => (qty > 0 ? setQty(meal.id, qty + 1) : addMeal(meal))}
             >
-              Add to meal bag · {formatRupees(meal.price)}
+              Add to meal bag Â· {formatRupees(meal.price)}
             </button>
           </div>
         </div>
@@ -5202,7 +5385,7 @@ function FoodDetail({
               {currentFacts?.status === "loaded" && currentFacts.spiceLevel ? (
                 <>
                   <span className="ck-meal-chili" aria-hidden="true">
-                    🌶️
+                    ðŸŒ¶ï¸
                   </span>
                   {spiceText}
                 </>
@@ -5479,7 +5662,7 @@ function EditJourney({
                 aria-label="Previous month"
                 onClick={() => setViewMonth(new Date(viewMonth.getFullYear(), viewMonth.getMonth() - 1, 1))}
               >
-                ‹
+                â€¹
               </button>
               <strong>
                 {MONTHS[viewMonth.getMonth()]} {viewMonth.getFullYear()}
@@ -5489,7 +5672,7 @@ function EditJourney({
                 aria-label="Next month"
                 onClick={() => setViewMonth(new Date(viewMonth.getFullYear(), viewMonth.getMonth() + 1, 1))}
               >
-                ›
+                â€º
               </button>
             </div>
             <div className="ck-cal">
@@ -5692,14 +5875,6 @@ function CookFooter() {
         </button>
       </p>
     </footer>
-  );
-}
-
-function VegMark() {
-  return (
-    <span className="ck-veg" aria-label="Vegetarian">
-      <span className="ck-veg-dot" aria-hidden="true" />
-    </span>
   );
 }
 
@@ -5921,7 +6096,7 @@ function AccountSidebar({
             <strong>{item.id === "profile" ? "Account details" : item.label}</strong>
             <small>{item.description}</small>
           </span>
-          <span className="ck-account-chevron" aria-hidden="true">›</span>
+          <span className="ck-account-chevron" aria-hidden="true">â€º</span>
         </button>
       ))}
       {showDeliveryOrders ? (
@@ -5936,7 +6111,7 @@ function AccountSidebar({
             <strong>Delivery orders</strong>
             <small>Orders assigned to you for delivery</small>
           </span>
-          <span className="ck-account-chevron" aria-hidden="true">›</span>
+          <span className="ck-account-chevron" aria-hidden="true">â€º</span>
         </button>
       ) : null}
       <button
@@ -5948,7 +6123,7 @@ function AccountSidebar({
         <LogoutIcon />
         <span className="ck-account-label-desktop">Log out</span>
         <span className="ck-account-label-mobile"><strong>Log out</strong></span>
-        <span className="ck-account-chevron" aria-hidden="true">›</span>
+        <span className="ck-account-chevron" aria-hidden="true">â€º</span>
       </button>
     </nav>
   );
@@ -6054,9 +6229,9 @@ function ProfilePage({ onPaymentMethods }: { onPaymentMethods: () => void }) {
       <div className="ck-mobile-profile-summary">
         <span className="ck-mobile-profile-avatar"><ProfileIcon /></span>
         <div>
-          {loading ? <strong>Loading profile…</strong> : <strong>{displayName}</strong>}
-          <small>{loading ? "…" : displayPhone}</small>
-          <small>{loading ? "…" : displayEmail}</small>
+          {loading ? <strong>Loading profileâ€¦</strong> : <strong>{displayName}</strong>}
+          <small>{loading ? "â€¦" : displayPhone}</small>
+          <small>{loading ? "â€¦" : displayEmail}</small>
         </div>
       </div>
       <AccountSidebar active="profile" onPaymentMethods={onPaymentMethods} className="ck-account-profile-menu" />
@@ -6068,7 +6243,7 @@ function ProfilePage({ onPaymentMethods }: { onPaymentMethods: () => void }) {
           </article>
         ) : (
         <article className="ck-profile-card">
-          {loading ? <p>Loading your profile from your account…</p> : null}
+          {loading ? <p>Loading your profile from your accountâ€¦</p> : null}
           {error ? <p role="alert">{error}</p> : null}
           {!loading ? (
           <div className="ck-profile-person">
@@ -6089,7 +6264,7 @@ function ProfilePage({ onPaymentMethods }: { onPaymentMethods: () => void }) {
               )}
             </div>
             <button className="ck-profile-edit" type="button" disabled={saving} onClick={() => void toggleEdit()}>
-              <PencilIcon />{editing ? (saving ? "Saving…" : "Save") : "Edit"}
+              <PencilIcon />{editing ? (saving ? "Savingâ€¦" : "Save") : "Edit"}
             </button>
           </div>
           ) : null}
@@ -6162,12 +6337,12 @@ function AccountDetailsPage() {
         <p>Manage your personal information</p>
       </header>
       {!signedIn ? <p>Please log in to view your account details.</p> : null}
-      {loading ? <p>Loading your account details…</p> : null}
+      {loading ? <p>Loading your account detailsâ€¦</p> : null}
       {error ? <p role="alert">{error}</p> : null}
       <form className="ck-account-details-form" onSubmit={(event) => void saveDetails(event)}>
         <AccountDetailField
           label="Full name"
-          value={name || (loading ? "Loading…" : "Not provided")}
+          value={name || (loading ? "Loadingâ€¦" : "Not provided")}
           icon={<ProfileIcon />}
           editing={editing.name}
           onChange={setName}
@@ -6175,7 +6350,7 @@ function AccountDetailsPage() {
         />
         <AccountDetailField
           label="Mobile number"
-          value={phone || (loading ? "Loading…" : "Not provided")}
+          value={phone || (loading ? "Loadingâ€¦" : "Not provided")}
           icon={<PhoneIcon />}
           verified
           editing={editing.phone}
@@ -6184,7 +6359,7 @@ function AccountDetailsPage() {
         />
         <AccountDetailField
           label="Email address"
-          value={email || (loading ? "Loading…" : "Not provided")}
+          value={email || (loading ? "Loadingâ€¦" : "Not provided")}
           icon={<EmailIcon />}
           verified
           editing={editing.email}
@@ -6196,7 +6371,7 @@ function AccountDetailsPage() {
           <span>Your details help us manage your orders and updates.</span>
         </p>
         <button className="ck-account-details-save" type="submit" disabled={saving || !signedIn || loading}>
-          {saving ? "Saving…" : "Save changes"}
+          {saving ? "Savingâ€¦" : "Save changes"}
         </button>
       </form>
     </main>
@@ -6274,7 +6449,7 @@ function isOngoingStatus(status: OrderStatus): boolean {
 function formatOrderListDate(iso: string | null, createdAt: string): string {
   const raw = iso ? `${iso}T12:00:00` : createdAt;
   const date = new Date(raw);
-  if (Number.isNaN(date.getTime())) return "—";
+  if (Number.isNaN(date.getTime())) return "â€”";
   return date.toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" });
 }
 
@@ -6394,7 +6569,7 @@ function MyOrdersPage() {
             {notice.message}
           </p>
         ) : null}
-        {signedIn && loading ? <p className="ck-orders-empty">Loading your orders…</p> : null}
+        {signedIn && loading ? <p className="ck-orders-empty">Loading your ordersâ€¦</p> : null}
         <div className="ck-orders-filters ck-orders-desktop-filters" role="tablist" aria-label="Filter orders">
           {filters.map((item) => (
             <button
@@ -6437,10 +6612,10 @@ function MyOrdersPage() {
                   <ul className="ck-order-row-meals">
                     {meals.map((item) => (
                       <li className="ck-order-row-meal" key={item.id}>
-                        <img src={orderMealPhoto(item.dishCode, order.kitchenId)} alt="" />
+                        <img src={orderMealPhoto(item.dishCode, order.kitchenId, (item as { imageUrl?: string | null; photoUrl?: string | null }).imageUrl ?? (item as { imageUrl?: string | null; photoUrl?: string | null }).photoUrl ?? null)} alt="" />
                         <span>
                           <strong>{item.dishName}</strong>
-                          <small>Qty {item.quantity} · {formatRupees(item.unitPrice)}</small>
+                          <small>Qty {item.quantity} Â· {formatRupees(item.unitPrice)}</small>
                         </span>
                       </li>
                     ))}
@@ -6453,7 +6628,7 @@ function MyOrdersPage() {
                     {uiStatus}
                   </span>
                   <button className="ck-order-row-details" type="button" onClick={() => openOrder(order)}>
-                    View details <span>›</span>
+                    View details <span>â€º</span>
                   </button>
                   <button
                     className="ck-order-row-delete"
@@ -6520,10 +6695,10 @@ function MyOrdersPage() {
                 <ul className="ck-mobile-order-meals">
                   {meals.map((item) => (
                     <li className="ck-mobile-order-meal" key={item.id}>
-                      <img src={orderMealPhoto(item.dishCode, order.kitchenId)} alt="" />
+                      <img src={orderMealPhoto(item.dishCode, order.kitchenId, (item as { imageUrl?: string | null; photoUrl?: string | null }).imageUrl ?? (item as { imageUrl?: string | null; photoUrl?: string | null }).photoUrl ?? null)} alt="" />
                       <span>
                         <strong>{item.dishName}</strong>
-                        <small>Qty {item.quantity} · {formatRupees(item.unitPrice)}</small>
+                        <small>Qty {item.quantity} Â· {formatRupees(item.unitPrice)}</small>
                       </span>
                     </li>
                   ))}
@@ -6531,7 +6706,7 @@ function MyOrdersPage() {
                 <div className="ck-mobile-order-total">
                   <span>
                     Total {formatCheckoutMoney(order.total)}
-                    <small> · Payment: {paymentStatusLabel(order.paymentStatus)}</small>
+                    <small> Â· Payment: {paymentStatusLabel(order.paymentStatus)}</small>
                   </span>
                   <div className="ck-mobile-order-total-actions">
                     <button
@@ -6543,7 +6718,7 @@ function MyOrdersPage() {
                       <TrashIcon />
                     </button>
                     <button type="button" onClick={() => openOrder(order)}>
-                      View details <span aria-hidden="true">›</span>
+                      View details <span aria-hidden="true">â€º</span>
                     </button>
                   </div>
                 </div>
@@ -6593,7 +6768,7 @@ function MyOrdersPage() {
                 disabled={deleting}
                 onClick={() => void confirmDeleteOrder()}
               >
-                {deleting ? "Deleting…" : "Delete"}
+                {deleting ? "Deletingâ€¦" : "Delete"}
               </button>
             </div>
           </div>
@@ -6696,7 +6871,7 @@ function NotificationFeed({
   onDismiss,
 }: NotificationFeedProps) {
   if (loading) {
-    return <p className="ck-notifications-state" role="status">Loading your notifications…</p>;
+    return <p className="ck-notifications-state" role="status">Loading your notificationsâ€¦</p>;
   }
   if (error) {
     return (
@@ -6709,7 +6884,7 @@ function NotificationFeed({
   if (notifications.length === 0) {
     return (
       <p className="ck-notifications-state ck-notifications-empty">
-        You’re all caught up. New notifications will appear here.
+        Youâ€™re all caught up. New notifications will appear here.
       </p>
     );
   }
@@ -6779,7 +6954,7 @@ function NotificationFeed({
                 disabled={Boolean(pendingAction)}
                 onClick={() => onToggleMenu(notification.id)}
               >
-                <span aria-hidden="true">⋮</span>
+                <span aria-hidden="true">â‹®</span>
               </button>
               {menuIsOpen ? (
                 <div className="ck-notification-menu">
@@ -6994,7 +7169,7 @@ function NotificationsPage() {
             disabled={loading || unreadCount === 0 || Boolean(pendingAction)}
             onClick={() => void markAllRead()}
           >
-            {pendingAction === "all" ? "Marking as read…" : "Mark all as read"}
+            {pendingAction === "all" ? "Marking as readâ€¦" : "Mark all as read"}
           </button>
         </header>
         {actionFeedback}
@@ -7059,7 +7234,7 @@ function MobileNotificationsInbox({
           disabled={feedProps.loading || unreadCount === 0 || Boolean(pendingAction)}
           onClick={onMarkAllRead}
         >
-          {pendingAction === "all" ? "Marking as read…" : "Mark all as read"}
+          {pendingAction === "all" ? "Marking as readâ€¦" : "Mark all as read"}
         </button>
         <button
           className="ck-mobile-notification-settings"
@@ -7108,7 +7283,7 @@ function NotificationPreferenceFeedback({
   onRetry: () => void;
 }) {
   if (loading) {
-    return <p className="ck-settings-feedback" role="status">Loading notification preferences…</p>;
+    return <p className="ck-settings-feedback" role="status">Loading notification preferencesâ€¦</p>;
   }
   if (error) {
     return (
@@ -7296,8 +7471,8 @@ function AppSettingsPage() {
             <span className="ck-visually-hidden">Preferred language</span>
             <select value={language} onChange={(event) => setLanguage(event.target.value)}>
               <option>English</option>
-              <option>தமிழ்</option>
-              <option>हिन्दी</option>
+              <option>à®¤à®®à®¿à®´à¯</option>
+              <option>à¤¹à¤¿à¤¨à¥à¤¦à¥€</option>
             </select>
             <ChevronIcon />
           </label>
@@ -7305,7 +7480,7 @@ function AppSettingsPage() {
         <button className="ck-settings-privacy" type="button" onClick={() => navigate(PATHS.privacy)}>
           <span className="ck-settings-icon"><ShieldIcon /></span>
           <span><strong>Data and privacy</strong><small>Manage your data and privacy preferences.</small></span>
-          <span className="ck-settings-arrow">›</span>
+          <span className="ck-settings-arrow">â€º</span>
         </button>
       </section>
       <MobileAppSettings
@@ -7372,8 +7547,8 @@ function MobileAppSettings({
               <span className="ck-visually-hidden">App language</span>
               <select value={language} onChange={(event) => setLanguage(event.target.value)}>
                 <option>English</option>
-                <option>தமிழ்</option>
-                <option>हिन्दी</option>
+                <option>à®¤à®®à®¿à®´à¯</option>
+                <option>à¤¹à¤¿à¤¨à¥à¤¦à¥€</option>
               </select>
               <ChevronIcon />
             </label>
@@ -7390,7 +7565,7 @@ function MobileAppSettings({
               <strong>Privacy settings</strong>
               <small>Manage your data and privacy</small>
             </span>
-            <span className="ck-mobile-app-settings-arrow" aria-hidden="true">›</span>
+            <span className="ck-mobile-app-settings-arrow" aria-hidden="true">â€º</span>
           </button>
         </div>
       </section>
@@ -7435,7 +7610,7 @@ function MobileAppSettings({
               <strong>Notification inbox</strong>
               <small>View your recent notifications</small>
             </span>
-            <span className="ck-mobile-app-settings-arrow" aria-hidden="true">›</span>
+            <span className="ck-mobile-app-settings-arrow" aria-hidden="true">â€º</span>
           </button>
         </div>
       </section>
@@ -7450,7 +7625,7 @@ function MobileAppSettings({
               <small>Current version of Aahaa</small>
             </span>
             <span className="ck-mobile-app-settings-value">v1.0.0</span>
-            <span className="ck-mobile-app-settings-arrow" aria-hidden="true">›</span>
+            <span className="ck-mobile-app-settings-arrow" aria-hidden="true">â€º</span>
           </button>
           <button className="ck-mobile-app-settings-row" type="button" onClick={() => navigate(PATHS.terms)}>
             <span className="ck-mobile-app-settings-icon"><MenuIcon /></span>
@@ -7458,7 +7633,7 @@ function MobileAppSettings({
               <strong>Terms and policies</strong>
               <small>Terms of service, privacy policy and more</small>
             </span>
-            <span className="ck-mobile-app-settings-arrow" aria-hidden="true">›</span>
+            <span className="ck-mobile-app-settings-arrow" aria-hidden="true">â€º</span>
           </button>
         </div>
       </section>
@@ -7474,7 +7649,7 @@ const MOBILE_HELP_LINKS = [
   { id: "chat", title: "Chat with us", detail: "Get instant help from our support team", icon: "chat" as const },
   { id: "call", title: "Call support", detail: "Talk to our support team", icon: "call" as const },
   { id: "email", title: "Email support", detail: "Send us your queries", icon: "email" as const },
-  { id: "report", title: "Report an issue", detail: "Let us know if something isn’t working", icon: "report" as const },
+  { id: "report", title: "Report an issue", detail: "Let us know if something isnâ€™t working", icon: "report" as const },
   { id: "safety", title: "Safety & guidelines", detail: "Learn about safe and responsible usage", icon: "safety" as const },
   { id: "guide", title: "User guide", detail: "Learn how to use Aahaa", icon: "guide" as const },
 ];
@@ -7533,7 +7708,7 @@ function MobileHelpSupport() {
                 navigate(PATHS.safetyGuidelines);
                 return;
               }
-              setNotice(`We’ll help you with: ${item.title}.`);
+              setNotice(`Weâ€™ll help you with: ${item.title}.`);
             }}
           >
             <span className="ck-mobile-help-support-icon"><MobileHelpSupportIcon type={item.icon} /></span>
@@ -7541,7 +7716,7 @@ function MobileHelpSupport() {
               <strong>{item.title}</strong>
               <small>{item.detail}</small>
             </span>
-            <span className="ck-mobile-help-support-arrow" aria-hidden="true">›</span>
+            <span className="ck-mobile-help-support-arrow" aria-hidden="true">â€º</span>
           </button>
         ))}
       </div>
@@ -7550,13 +7725,13 @@ function MobileHelpSupport() {
         <span className="ck-mobile-help-support-cta-copy">
           <small>Still need help?</small>
           <strong>Contact our support team</strong>
-          <em>We’re here to help you</em>
+          <em>Weâ€™re here to help you</em>
         </span>
         <button
           type="button"
           onClick={() => setNotice("Our support team is available from 9:00 AM to 9:00 PM, Monday to Sunday.")}
         >
-          Contact us <span aria-hidden="true">›</span>
+          Contact us <span aria-hidden="true">â€º</span>
         </button>
       </aside>
       {notice ? <p className="ck-mobile-help-support-notice" role="status">{notice}</p> : null}
@@ -7744,7 +7919,7 @@ function DesktopFaqsPage({
             type="button"
             onClick={() => navigate(PATHS.chatSupport)}
           >
-            <ChatBubbleIcon />Contact support <span>›</span>
+            <ChatBubbleIcon />Contact support <span>â€º</span>
           </button>
         </aside>
       </section>
@@ -8470,18 +8645,18 @@ function HelpSupportPage() {
               <span><strong>Still need help?</strong><small>Our support team is here to assist you.</small></span>
             </div>
             <button className="ck-support-contact" type="button" onClick={() => { setContactOpen((current) => !current); setContactNotice(false); }}>
-              <NoteIcon />Contact support <span>›</span>
+              <NoteIcon />Contact support <span>â€º</span>
             </button>
             {contactOpen ? (
               <div className="ck-support-contact-panel" role="status">
                 <p>Our support team is available from 9:00 AM to 9:00 PM, Monday to Sunday.</p>
                 <button type="button" onClick={() => setContactNotice(true)}>Got it</button>
-                {contactNotice ? <small>We’re here to help during support hours.</small> : null}
+                {contactNotice ? <small>Weâ€™re here to help during support hours.</small> : null}
               </div>
             ) : null}
             <div className="ck-support-hours">
               <ClockIcon />
-              <span><strong>Support hours</strong><small>9:00 AM – 9:00 PM (Mon – Sun)</small></span>
+              <span><strong>Support hours</strong><small>9:00 AM â€“ 9:00 PM (Mon â€“ Sun)</small></span>
             </div>
           </aside>
         </div>
@@ -8528,7 +8703,7 @@ export function MobileOrderSupport({
         <span className="ck-wordmark">a<span className="ck-mark-aa">ahaa<SmileIcon /></span></span>
       </header>
       <div className="ck-mobile-support-title">
-        <div><h1>Help &amp; Support</h1><h2>How can we help?</h2><p>We’re here to make your journey smoother.</p></div>
+        <div><h1>Help &amp; Support</h1><h2>How can we help?</h2><p>Weâ€™re here to make your journey smoother.</p></div>
         <span><HeadsetIcon /></span>
       </div>
       <section className="ck-mobile-support-order">
@@ -8537,7 +8712,7 @@ export function MobileOrderSupport({
           <div>
             <strong>From {kitchen.name}</strong>
             <small>Order ID: AAH20346389383-001</small>
-            <small>{itemCount} items · {bag.map(({ meal, qty }) => `${meal.name} × ${qty}`).join(", ")}</small>
+            <small>{itemCount} items Â· {bag.map(({ meal, qty }) => `${meal.name} Ã— ${qty}`).join(", ")}</small>
           </div>
         </div>
         <div className="ck-mobile-support-meta">
@@ -8553,7 +8728,7 @@ export function MobileOrderSupport({
             aria-pressed={selectedTopic === topic.title}
             onClick={() => {
               setSelectedTopic(topic.title);
-              setNotice(topic.onClick ? "" : `We’ll help you with: ${topic.title}.`);
+              setNotice(topic.onClick ? "" : `Weâ€™ll help you with: ${topic.title}.`);
               topic.onClick?.();
             }}
           >
@@ -8601,7 +8776,7 @@ function MobileAboutAahaa() {
       </div>
       <section className="ck-mobile-about-hero">
         <div className="ck-mobile-about-hero-copy">
-          <strong className="ck-about-wordmark">aahaa<span aria-hidden="true">⌣</span></strong>
+          <strong className="ck-about-wordmark">aahaa<span aria-hidden="true">âŒ£</span></strong>
           <h2>Home-cooked meals for your journey.</h2>
           <p>Aahaa connects travellers with home cooks along the way, so you can enjoy fresh, tasty and homemade meals at your selected pickup stops.</p>
         </div>
@@ -8646,7 +8821,7 @@ function AboutAahaaPage() {
         </header>
         <section className="ck-about-hero">
           <div className="ck-about-hero-copy">
-            <strong className="ck-about-wordmark">aahaa<span aria-hidden="true">⌣</span></strong>
+            <strong className="ck-about-wordmark">aahaa<span aria-hidden="true">âŒ£</span></strong>
             <h2>Home-cooked meals<br />for your journey.</h2>
             <p>Aahaa connects travellers with home cooks along the way, so you can enjoy fresh, tasty and homemade meals at your selected pickup stops.</p>
           </div>
@@ -8776,8 +8951,8 @@ function LogoutPage() {
           <div className="ck-logout-account-person">
             <span className="ck-logout-avatar"><ProfileIcon /></span>
             <span>
-              <strong>{loading ? "Loading…" : formatProfileName(profile?.fullName)}</strong>
-              <small>{loading ? "…" : formatProfilePhone(profile?.phone)}</small>
+              <strong>{loading ? "Loadingâ€¦" : formatProfileName(profile?.fullName)}</strong>
+              <small>{loading ? "â€¦" : formatProfilePhone(profile?.phone)}</small>
             </span>
           </div>
           <div className="ck-logout-linked">

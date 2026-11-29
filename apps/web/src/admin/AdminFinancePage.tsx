@@ -346,8 +346,12 @@ const EMPTY_FILTERS: Filters = {
   customTo: "",
 };
 
-export function AdminFinancePage() {
-  const [tab, setTab] = useState<FinanceTab>("all");
+export function AdminFinancePage({
+  initialTab = "all",
+}: {
+  initialTab?: FinanceTab;
+}) {
+  const [tab, setTab] = useState<FinanceTab>(initialTab);
   const [month, setMonth] = useState(currentIstYearMonth);
   /** Which control currently drives KPIs / list / CSV. */
   const [dateScope, setDateScope] = useState<DateScope>("month");
@@ -575,6 +579,69 @@ export function AdminFinancePage() {
     } finally {
       setDetailLoading(false);
     }
+  }
+
+  function downloadInvoice(tx: AdminFinanceTransactionDetail) {
+    const esc = (value: string) =>
+      value
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
+
+    const row = (label: string, value: string) =>
+      `<tr><th style="text-align:left;padding:8px 12px;border-bottom:1px solid #e5e7eb;color:#6b7280;font-weight:500;width:220px">${esc(label)}</th><td style="padding:8px 12px;border-bottom:1px solid #e5e7eb;color:#111827">${esc(value)}</td></tr>`;
+
+    const provider = tx.paymentProvider ? sentenceCase(tx.paymentProvider) : "—";
+    const customer = tx.customer?.fullName || "—";
+    const html = `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Invoice ${esc(tx.orderNumber)}</title>
+  <style>
+    body { font-family: Arial, sans-serif; margin: 40px; color: #111827; background: #fff; }
+    .invoice { max-width: 760px; margin: 0 auto; border: 1px solid #e5e7eb; border-radius: 12px; padding: 32px; }
+    h1 { margin: 0 0 4px; font-size: 28px; }
+    .subtitle { margin: 0 0 24px; color: #6b7280; }
+    table { width: 100%; border-collapse: collapse; margin-top: 16px; }
+    .total { margin-top: 24px; font-size: 20px; font-weight: 700; text-align: right; }
+    .footer { margin-top: 32px; color: #6b7280; font-size: 12px; }
+    @media print { body { margin: 0; } .invoice { border: none; } }
+  </style>
+</head>
+<body>
+  <div class="invoice">
+    <h1>Aahaa Invoice</h1>
+    <p class="subtitle">Order ${esc(tx.orderNumber)}</p>
+    <table>
+      <tbody>
+        ${row("Order number", display(tx.orderNumber))}
+        ${row("Transaction / order ID", display(tx.id))}
+        ${row("Customer", customer)}
+        ${row("Kitchen", display(tx.kitchenName))}
+        ${row("Payment provider", provider)}
+        ${row("Payment status", sentenceCase(tx.paymentStatus))}
+        ${row("Cashfree order reference", display(tx.cashfreeOrderId))}
+        ${row("Cashfree payment reference", display(tx.cashfreePaymentId))}
+        ${row("Payment date", formatDateTime(tx.paymentDate))}
+        ${row("Order created", formatDateTime(tx.createdAt))}
+      </tbody>
+    </table>
+    <div class="total">Total: ${esc(money(tx.total, tx.currency))}</div>
+    <p class="footer">Generated from Aahaa Admin Finance on ${esc(formatDateTime(new Date().toISOString()))}.</p>
+  </div>
+</body>
+</html>`;
+
+    const blob = new Blob([html], { type: "text/html;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = `invoice-${tx.orderNumber || tx.id}.html`;
+    anchor.click();
+    URL.revokeObjectURL(url);
   }
 
   async function runExport() {
@@ -1033,16 +1100,27 @@ export function AdminFinancePage() {
                 </h3>
                 <p>Customer payment transaction</p>
               </div>
-              <button
-                type="button"
-                className="ad-btn ad-btn--ghost"
-                onClick={() => {
-                  setDetail(null);
-                  setDetailError(null);
-                }}
-              >
-                Close
-              </button>
+              <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                {detail ? (
+                  <button
+                    type="button"
+                    className="ad-btn ad-btn--ghost"
+                    onClick={() => downloadInvoice(detail)}
+                  >
+                    Download Invoice
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  className="ad-btn ad-btn--ghost"
+                  onClick={() => {
+                    setDetail(null);
+                    setDetailError(null);
+                  }}
+                >
+                  Close
+                </button>
+              </div>
             </header>
 
             {detailLoading && !detail ? (

@@ -208,7 +208,37 @@ describe('OrdersService', () => {
     ).rejects.toBeInstanceOf(BadRequestException);
   });
 
-  it('rejects access to another user order', async () => {
+  it('rejects order creation when the kitchen was disabled after cart validation', async () => {
+    const rpc = jest.fn().mockResolvedValue({
+      data: null,
+      error: { message: 'kitchen is unavailable' },
+    });
+    const module: TestingModule = await Test.createTestingModule({
+      providers: [
+        OrdersService,
+        { provide: SUPABASE_CLIENT, useValue: {} },
+        { provide: SUPABASE_ADMIN_CLIENT, useValue: { from: jest.fn(), rpc } },
+      ],
+    }).compile();
+
+    const service = module.get(OrdersService);
+    await expect(
+      service.createOrder('user-1', {
+        idempotencyKey: 'disabled-kitchen-order',
+        collectorName: 'Ananya',
+        collectorPhone: '9876543210',
+        pickupStopName: 'Bangalore',
+        journeyFrom: 'Koramangala',
+        journeyTo: 'Mysuru',
+      }),
+    ).rejects.toThrow('This kitchen is currently unavailable');
+    expect(rpc).toHaveBeenCalledWith(
+      'order_create_from_cart',
+      expect.objectContaining({ p_user_id: 'user-1' }),
+    );
+  });
+
+  it('rejects a customer reading another customer order by ID', async () => {
     const { from, rpc } = mockOrderLoadAdmin({
       orderData: { ...ORDER_ROW, user_id: 'user-2' },
     });
@@ -292,6 +322,88 @@ describe('OrdersService', () => {
     expect(list[0]?.items).toHaveLength(2);
     expect(list[0]?.items[1]?.dishName).toBe('Soft idli & chutney');
     expect(list[0]?.itemCount).toBe(3);
+  });
+
+  it('lists order history only for the owner and only closed orders', async () => {
+    const calls: Array<[string, unknown]> = [];
+    const builder: {
+      select: jest.Mock;
+      eq: jest.Mock;
+      in: jest.Mock;
+      order: jest.Mock;
+    } = {
+      select: jest.fn(),
+      eq: jest.fn(),
+      in: jest.fn(),
+      order: jest.fn(),
+    };
+    builder.select.mockReturnValue(builder);
+    builder.eq.mockImplementation((column: string, value: unknown) => {
+      calls.push([column, value]);
+      return builder;
+    });
+    builder.in.mockImplementation((column: string, value: unknown) => {
+      calls.push([column, value]);
+      return builder;
+    });
+    builder.order.mockResolvedValue({ data: [], error: null });
+    const from = jest.fn(() => builder);
+    const module: TestingModule = await Test.createTestingModule({
+      providers: [
+        OrdersService,
+        { provide: SUPABASE_CLIENT, useValue: {} },
+        { provide: SUPABASE_ADMIN_CLIENT, useValue: { from } },
+      ],
+    }).compile();
+
+    await expect(module.get(OrdersService).listOrderHistory('user-1'))
+      .resolves.toEqual([]);
+    expect(calls).toContainEqual(['user_id', 'user-1']);
+    expect(calls).toContainEqual(['status', ['completed', 'cancelled']]);
+  });
+
+  it('reorders only through the owner-checked RPC using the authenticated profile id', async () => {
+    const rpc = jest.fn().mockResolvedValue({
+      data: { cartId: 'cart-1', kitchenId: 'kitchen-1', itemsAdded: 2 },
+      error: null,
+    });
+    const module: TestingModule = await Test.createTestingModule({
+      providers: [
+        OrdersService,
+        { provide: SUPABASE_CLIENT, useValue: {} },
+        { provide: SUPABASE_ADMIN_CLIENT, useValue: { rpc } },
+      ],
+    }).compile();
+
+    await expect(
+      module.get(OrdersService).reorder('user-1', 'order-1'),
+    ).resolves.toEqual({
+      cartId: 'cart-1',
+      kitchenId: 'kitchen-1',
+      itemsAdded: 2,
+    });
+    expect(rpc).toHaveBeenCalledWith('customer_reorder_from_order', {
+      p_customer_profile_id: 'user-1',
+      p_order_id: 'order-1',
+    });
+  });
+
+  it('rejects a reorder that cannot be safely performed', async () => {
+    const rpc = jest.fn().mockResolvedValue({
+      data: null,
+      error: { code: '22023', message: 'one or more dishes are unavailable' },
+    });
+    const module: TestingModule = await Test.createTestingModule({
+      providers: [
+        OrdersService,
+        { provide: SUPABASE_CLIENT, useValue: {} },
+        { provide: SUPABASE_ADMIN_CLIENT, useValue: { rpc } },
+      ],
+    }).compile();
+
+    await expect(
+      module.get(OrdersService).reorder('user-1', 'order-1'),
+    ).rejects.toBeInstanceOf(BadRequestException);
   });
 
   it('deletes an owned order via RPC', async () => {

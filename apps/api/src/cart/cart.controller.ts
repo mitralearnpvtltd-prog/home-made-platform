@@ -11,12 +11,17 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { AuthGuard, type AuthedRequest } from '../auth/auth.guard';
+import {
+  CustomerPermissionGuard,
+  RequireCustomerPermission,
+} from '../auth/customer-permission.guard';
 import { CartService } from './cart.service';
 import { AddCartItemDto } from './dto/add-cart-item.dto';
 import { UpdateCartItemDto } from './dto/update-cart-item.dto';
 
 @Controller('cart')
-@UseGuards(AuthGuard)
+@UseGuards(AuthGuard, CustomerPermissionGuard)
+@RequireCustomerPermission('customer_orders.place_orders')
 export class CartController {
   constructor(private readonly cartService: CartService) {}
 

@@ -112,6 +112,9 @@ describe('OtpService', () => {
     expect(a).not.toBe(
       service.hashOtp({ otp: '1235', phone10: '9876543210', purpose: 'login' }),
     );
+    expect(a).not.toBe(
+      service.hashOtp({ otp: '1234', phone10: '9876543210', purpose: 'register' }),
+    );
   });
 
   it('issues OTP, sends AquaSMS, and does not return the plaintext code', async () => {

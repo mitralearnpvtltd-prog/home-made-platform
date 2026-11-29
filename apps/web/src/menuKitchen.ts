@@ -13,6 +13,7 @@ export type MenuKitchen = {
   isVerified: boolean;
   isVegetarian: boolean | null;
   rating: number | null;
+  adminRating: number | null;
   reviewCount: number;
 };
 
@@ -47,6 +48,7 @@ export const MENU_KITCHEN_FALLBACKS: Record<string, MenuKitchen> = {
     isVerified: true,
     isVegetarian: true,
     rating: CATALOGUE_REVIEW_DISPLAY.rating,
+    adminRating: null,
     reviewCount: CATALOGUE_REVIEW_DISPLAY.reviewCount,
   },
   [KITCHEN_IDS.kavita]: {
@@ -60,6 +62,7 @@ export const MENU_KITCHEN_FALLBACKS: Record<string, MenuKitchen> = {
     isVerified: false,
     isVegetarian: null,
     rating: CATALOGUE_REVIEW_DISPLAY.rating,
+    adminRating: null,
     reviewCount: CATALOGUE_REVIEW_DISPLAY.reviewCount,
   },
   [KITCHEN_IDS.monica]: {
@@ -73,6 +76,7 @@ export const MENU_KITCHEN_FALLBACKS: Record<string, MenuKitchen> = {
     isVerified: false,
     isVegetarian: null,
     rating: CATALOGUE_REVIEW_DISPLAY.rating,
+    adminRating: null,
     reviewCount: CATALOGUE_REVIEW_DISPLAY.reviewCount,
   },
   [KITCHEN_IDS.inchara]: {
@@ -86,6 +90,7 @@ export const MENU_KITCHEN_FALLBACKS: Record<string, MenuKitchen> = {
     isVerified: false,
     isVegetarian: null,
     rating: CATALOGUE_REVIEW_DISPLAY.rating,
+    adminRating: null,
     reviewCount: CATALOGUE_REVIEW_DISPLAY.reviewCount,
   },
 };
@@ -99,6 +104,10 @@ export function getMenuKitchenFallback(kitchenId: string): MenuKitchen | null {
 
 export function kitchenAllowsMenu(kitchenId: string) {
   return isCatalogueKitchenId(kitchenId);
+}
+
+export function formatKitchenCategories(categories: readonly string[]): string {
+  return categories.join(" • ");
 }
 
 export function toMenuKitchen(item: KitchenListItem): MenuKitchen {
@@ -117,6 +126,7 @@ export function toMenuKitchen(item: KitchenListItem): MenuKitchen {
     isVegetarian: item.isVegetarian,
     // Prefer live API reviews when present; otherwise keep the shared catalogue display.
     rating: hasApiRating ? item.rating : (fallback?.rating ?? null),
+    adminRating: item.adminRating ?? null,
     reviewCount: hasApiRating
       ? item.reviewCount
       : (fallback?.reviewCount ?? item.reviewCount),
@@ -136,6 +146,12 @@ export function kitchenRatingMobile(kitchen: MenuKitchen) {
 
 export function kitchenHasReviews(kitchen: MenuKitchen) {
   return kitchen.rating !== null;
+}
+
+export function kitchenAdminRatingLabel(kitchen: MenuKitchen) {
+  return kitchen.adminRating === null
+    ? null
+    : `Admin rating: ${kitchen.adminRating.toFixed(1)} / 5`;
 }
 
 export function kitchenPhoto(kitchen: MenuKitchen, fallback: string) {

@@ -187,20 +187,20 @@ export function AdminLoginPage() {
           <span className="ad-login__mark">aa</span>
           <div>
             <p className="ad-login__eyebrow">Aahaa Admin</p>
-            <h1>Secure administrator sign-in</h1>
+            <h1>Secure Admin Console sign-in</h1>
             <p className="ad-login__lead">
-              Sign in with an administrator mobile number. Access is limited to accounts with the
-              admin role.
+              Sign in with your mobile number. Available modules depend on the permissions
+              assigned to your role.
             </p>
           </div>
         </header>
 
         {accessDenied ? (
           <div className="ad-login__alert" role="alert">
-            <strong>Administrator access required</strong>
+            <strong>Admin Console access required</strong>
             <p>
-              This account signed in successfully but does not have the admin role. Use an
-              administrator account, or continue on the customer website.
+              This account signed in successfully but has no Admin Console permissions assigned.
+              Use an authorized account, or continue on the customer website.
             </p>
           </div>
         ) : null}

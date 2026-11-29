@@ -34,7 +34,8 @@ function toMeal(item: CartItem, kitchenId: string): Meal {
     rating: 0,
     reviews: 0,
     category: categoryFromCode(item.categoryCode),
-    photo: "",
+    photo: item.imageUrl?.trim() || "",
+    isVegetarian: null,
   };
 }
 

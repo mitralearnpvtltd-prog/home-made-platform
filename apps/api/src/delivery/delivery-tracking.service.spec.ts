@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   ForbiddenException,
   NotFoundException,
 } from '@nestjs/common';
@@ -417,6 +418,9 @@ describe('DeliveryTrackingService (mocked Supabase — no real database)', () =>
                 id: 'order-1',
                 order_number: 'AHA-20261122-000001',
                 status: 'ready_for_pickup',
+                payment_status: 'pending',
+                payment_method: null,
+                payment_collected_at: null,
                 pickup_stop_name: 'Majestic Bus Station',
               },
             },
@@ -436,6 +440,9 @@ describe('DeliveryTrackingService (mocked Supabase — no real database)', () =>
         orderId: 'order-1',
         orderNumber: 'AHA-20261122-000001',
         orderStatus: 'ready_for_pickup',
+        paymentStatus: 'pending',
+        paymentMethod: null,
+        paymentCollectedAt: null,
         pickupStopName: 'Majestic Bus Station',
         assignedAt: '2026-11-22T10:00:00.000Z',
       },
@@ -517,6 +524,9 @@ describe('DeliveryTrackingService (mocked Supabase — no real database)', () =>
                 id: 'order-1',
                 order_number: 'AHA-1',
                 status: 'confirmed',
+                payment_status: 'pending',
+                payment_method: 'cash_on_delivery',
+                payment_collected_at: null,
                 pickup_stop_name: 'KR Market',
                 user_id: 'customer-secret',
                 collector_phone: '9999999999',
@@ -537,11 +547,60 @@ describe('DeliveryTrackingService (mocked Supabase — no real database)', () =>
       orderId: 'order-1',
       orderNumber: 'AHA-1',
       orderStatus: 'confirmed',
+      paymentStatus: 'pending',
+      paymentMethod: 'cash_on_delivery',
+      paymentCollectedAt: null,
       pickupStopName: 'KR Market',
       assignedAt: '2026-11-22T10:00:00.000Z',
     });
     expect(row).not.toHaveProperty('user_id');
     expect(row).not.toHaveProperty('collector_phone');
     expect(row).not.toHaveProperty('collector_name');
+  });
+
+  it('confirms COD collection for assigned rider through RPC', async () => {
+    const admin = {
+      from: jest.fn(() => mockQuery({ data: partner, error: null })),
+      rpc: jest.fn().mockResolvedValue({
+        data: {
+          applied: true,
+          order_id: 'order-1',
+          payment_status: 'paid',
+          already_collected: false,
+          payment_collected_at: '2026-11-23T10:00:00.000Z',
+          payment_collected_by: 'user-1',
+          payment_collection_source: 'rider',
+        },
+        error: null,
+      }),
+    };
+    const service = new DeliveryTrackingService(admin as never);
+    const result = await service.confirmCodCollection('user-1', 'order-1');
+
+    expect(admin.rpc).toHaveBeenCalledWith('order_confirm_cod_collection', {
+      p_order_id: 'order-1',
+      p_actor_user_id: 'user-1',
+      p_source: 'rider',
+    });
+    expect(result).toMatchObject({
+      applied: true,
+      order_id: 'order-1',
+      payment_status: 'paid',
+      already_collected: false,
+    });
+  });
+
+  it('maps cancelled/already-collected COD collection RPC errors', async () => {
+    const admin = {
+      from: jest.fn(() => mockQuery({ data: partner, error: null })),
+      rpc: jest.fn().mockResolvedValue({
+        data: null,
+        error: { message: 'cancelled COD order cannot be collected' },
+      }),
+    };
+    const service = new DeliveryTrackingService(admin as never);
+    await expect(service.confirmCodCollection('user-1', 'order-1')).rejects.toBeInstanceOf(
+      ConflictException,
+    );
   });
 });

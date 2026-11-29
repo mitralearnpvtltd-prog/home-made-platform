@@ -4,6 +4,9 @@ export type AppConfig = {
   nodeEnv: string;
   port: number;
   apiPrefix: string;
+  customerPermissionRolloutCodes: string[];
+  customerTermsVersion: string;
+  otpHashPepper: string;
   corsOrigins: string[];
   supabase: {
     url: string;
@@ -37,6 +40,8 @@ export type AppConfig = {
   };
 };
 
+export const DEFAULT_CUSTOMER_TERMS_VERSION = 'customer_terms_v1';
+
 function splitOrigins(value: string | undefined): string[] {
   if (!value?.trim()) {
     return ['http://localhost:5173', 'http://localhost:5174'];
@@ -48,6 +53,11 @@ function splitOrigins(value: string | undefined): string[] {
     .filter(Boolean);
 }
 
+function splitPermissionCodes(value: string | undefined): string[] {
+  if (!value?.trim()) return [];
+  return [...new Set(value.split(',').map((code) => code.trim()).filter(Boolean))];
+}
+
 export default (): AppConfig => {
   // Match scripts/check-cashfree-auth.mjs: file credentials must win over stale process.env.
   loadApiEnvFile({ override: true });
@@ -56,6 +66,13 @@ export default (): AppConfig => {
     nodeEnv: process.env.NODE_ENV ?? 'development',
     port: Number.parseInt(process.env.PORT ?? '3000', 10),
     apiPrefix: process.env.API_PREFIX ?? 'api/v1',
+    customerPermissionRolloutCodes: splitPermissionCodes(
+      process.env.CUSTOMER_PERMISSION_ROLLOUT_CODES,
+    ),
+    customerTermsVersion:
+      process.env.CUSTOMER_TERMS_VERSION?.trim() ||
+      DEFAULT_CUSTOMER_TERMS_VERSION,
+    otpHashPepper: process.env.OTP_HASH_PEPPER ?? '',
     corsOrigins: splitOrigins(process.env.CORS_ORIGINS),
     supabase: {
       url: process.env.SUPABASE_URL ?? '',

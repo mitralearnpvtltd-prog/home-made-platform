@@ -1,11 +1,31 @@
 import { useEffect, useState } from "react";
 import {
   ApiError,
+  completeDeliveryOrder,
+  confirmDeliveryCodCollection,
   listDeliveryAssignedOrders,
   type DeliveryAssignedOrder,
 } from "./lib/api";
 import { getAccessToken } from "./lib/authSession";
 import { navigate, PATHS } from "./navigation";
+
+export function canConfirmDeliveryCodCollection(order: {
+  paymentMethod: string | null;
+  paymentStatus: string;
+  orderStatus: string;
+}): boolean {
+  return (
+    order.paymentMethod === "cash_on_delivery" &&
+    order.paymentStatus === "pending" &&
+    order.orderStatus !== "cancelled"
+  );
+}
+
+export function canCompleteDeliveryAssignment(order: {
+  assignmentStatus: string;
+}): boolean {
+  return order.assignmentStatus === "active";
+}
 
 function formatLabel(value: string): string {
   return value.replace(/_/g, " ");
@@ -24,6 +44,65 @@ export function DeliveryOrdersPage() {
   const [orders, setOrders] = useState<DeliveryAssignedOrder[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [collectingOrderId, setCollectingOrderId] = useState<string | null>(null);
+  const [collectErrorByOrderId, setCollectErrorByOrderId] = useState<Record<string, string>>({});
+  const [completingOrderId, setCompletingOrderId] = useState<string | null>(null);
+  const [completionErrorByOrderId, setCompletionErrorByOrderId] = useState<Record<string, string>>({});
+  const [completionNotice, setCompletionNotice] = useState<string | null>(null);
+
+  const refreshOrders = async (signal?: AbortSignal) => {
+    const rows = await listDeliveryAssignedOrders(signal);
+    if (signal?.aborted) return;
+    setOrders(rows);
+  };
+
+  const handleCollectCash = async (order: DeliveryAssignedOrder) => {
+    if (collectingOrderId) return;
+    const confirmed = window.confirm(
+      `Confirm cash collected for ${order.orderNumber}? This cannot be undone.`,
+    );
+    if (!confirmed) return;
+    setCollectingOrderId(order.orderId);
+    setCollectErrorByOrderId((prev) => ({ ...prev, [order.orderId]: "" }));
+    try {
+      await confirmDeliveryCodCollection(order.orderId);
+      await refreshOrders();
+    } catch (err) {
+      const message =
+        err instanceof ApiError ? err.message : "Unable to confirm cash collection.";
+      setCollectErrorByOrderId((prev) => ({ ...prev, [order.orderId]: message }));
+    } finally {
+      setCollectingOrderId(null);
+    }
+  };
+
+  const handleCompleteDelivery = async (order: DeliveryAssignedOrder) => {
+    if (completingOrderId || !canCompleteDeliveryAssignment(order)) return;
+    const confirmed = window.confirm(
+      `Mark delivery for ${order.orderNumber} as completed? Confirm only after you have delivered the order to the customer.`,
+    );
+    if (!confirmed) return;
+    setCompletingOrderId(order.orderId);
+    setCompletionErrorByOrderId((prev) => ({ ...prev, [order.orderId]: "" }));
+    setCompletionNotice(null);
+    try {
+      await completeDeliveryOrder(order.orderId);
+      setCompletionNotice(`Delivery for ${order.orderNumber} marked completed.`);
+      try {
+        await refreshOrders();
+      } catch {
+        setCompletionNotice(
+          `Delivery for ${order.orderNumber} marked completed, but the order list could not be refreshed.`,
+        );
+      }
+    } catch (err) {
+      const message =
+        err instanceof ApiError ? err.message : "Unable to complete this delivery.";
+      setCompletionErrorByOrderId((prev) => ({ ...prev, [order.orderId]: message }));
+    } finally {
+      setCompletingOrderId(null);
+    }
+  };
 
   useEffect(() => {
     if (!getAccessToken()) {
@@ -90,6 +169,12 @@ export function DeliveryOrdersPage() {
         </section>
       ) : null}
 
+      {completionNotice ? (
+        <section className="do-card" role="status">
+          <p className="do-muted">{completionNotice}</p>
+        </section>
+      ) : null}
+
       {!loading && !error && orders.length === 0 ? (
         <section className="do-card">
           <h2>No assignments yet</h2>
@@ -125,10 +210,64 @@ export function DeliveryOrdersPage() {
                   <dd>{formatLabel(order.assignmentStatus)}</dd>
                 </div>
                 <div>
+                  <dt>Payment</dt>
+                  <dd>
+                    {order.paymentMethod === "cash_on_delivery"
+                      ? order.paymentStatus === "paid"
+                        ? `Cash on delivery - collected${
+                            order.paymentCollectedAt
+                              ? ` (${formatAssignedAt(order.paymentCollectedAt)})`
+                              : ""
+                          }`
+                        : "Cash on delivery - pending collection"
+                      : formatLabel(order.paymentStatus)}
+                  </dd>
+                </div>
+                <div>
                   <dt>Assigned</dt>
                   <dd>{formatAssignedAt(order.assignedAt)}</dd>
                 </div>
               </dl>
+              {order.paymentMethod === "cash_on_delivery" &&
+              order.paymentStatus === "pending" &&
+              order.orderStatus !== "cancelled" ? (
+                <div className="do-collect">
+                  <button
+                    type="button"
+                    className="do-btn do-btn-primary"
+                    onClick={() => void handleCollectCash(order)}
+                    disabled={collectingOrderId === order.orderId}
+                  >
+                    {collectingOrderId === order.orderId
+                      ? "Confirming..."
+                      : "Confirm cash collected"}
+                  </button>
+                  {collectErrorByOrderId[order.orderId] ? (
+                    <p className="do-alert" role="alert">
+                      {collectErrorByOrderId[order.orderId]}
+                    </p>
+                  ) : null}
+                  {canCompleteDeliveryAssignment(order) ? (
+                    <div className="do-collect">
+                      <button
+                        type="button"
+                        className="do-btn do-btn-primary"
+                        onClick={() => void handleCompleteDelivery(order)}
+                        disabled={completingOrderId === order.orderId}
+                      >
+                        {completingOrderId === order.orderId
+                          ? "Completing..."
+                          : "Mark delivery completed"}
+                      </button>
+                      {completionErrorByOrderId[order.orderId] ? (
+                        <p className="do-alert" role="alert">
+                          {completionErrorByOrderId[order.orderId]}
+                        </p>
+                      ) : null}
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
               <button
                 type="button"
                 className="do-btn do-btn-primary"
@@ -212,6 +351,8 @@ export function DeliveryOrdersPage() {
           font-weight: 600;
         }
         .do-btn-primary { background: #1f6b4f; border-color: #1f6b4f; color: #fff; }
+        .do-collect { margin: 0 0 0.75rem; display: grid; gap: 0.5rem; }
+        .do-collect .do-alert { margin: 0; }
         @media (max-width: 480px) {
           .do-page { padding: 1rem; }
           .do-meta div { grid-template-columns: 1fr; gap: 0.15rem; }

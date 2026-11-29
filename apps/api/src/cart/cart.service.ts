@@ -299,6 +299,11 @@ export class CartService {
   }
 
   private throwRpcError(message: string, fallback: string): never {
+    if (/kitchen is unavailable/i.test(message)) {
+      throw new BadRequestException(
+        'This kitchen is currently unavailable and cannot accept orders.',
+      );
+    }
     if (/dish is unavailable/i.test(message)) {
       throw new BadRequestException(
         'That dish is unavailable and cannot be kept in your bag.',

@@ -1,14 +1,17 @@
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   Inject,
   Injectable,
   Logger,
+  HttpException,
   ServiceUnavailableException,
   UnauthorizedException,
 } from '@nestjs/common';
 import type { Session, SupabaseClient, User } from '@supabase/supabase-js';
 import { createSupabaseUserClient } from '../supabase/supabase-admin.client';
+import { AdminAuditService } from '../audit/admin-audit.service';
 import {
   SUPABASE_ADMIN_CLIENT,
   SUPABASE_CLIENT,
@@ -30,7 +33,28 @@ import type { LoginDto } from './dto/login.dto';
 import type { RegisterDto } from './dto/register.dto';
 import type { SendOtpDto } from './dto/send-otp.dto';
 import type { UpdateProfileDto } from './dto/update-profile.dto';
+import {
+  CustomerOnboardingPermissionService,
+} from './customer-onboarding-permission.service';
+import { CustomerTermsService } from './customer-terms.service';
 import { OtpService } from './otp.service';
+
+const REGISTER_ONBOARDING_PERMISSIONS = [
+  'customer_onboarding.register_account',
+  'customer_onboarding.verify_mobile_otp',
+  'customer_onboarding.accept_terms',
+] as const;
+const LOGIN_ONBOARDING_PERMISSIONS = [
+  'customer_onboarding.login_logout',
+  'customer_onboarding.verify_mobile_otp',
+] as const;
+const GENERIC_LOGIN_OTP_RESPONSE = {
+  ok: true as const,
+  cooldownSeconds: 60,
+  expiresInSeconds: 300,
+};
+const GENERIC_LOGIN_OTP_FAILURE =
+  "That OTP isn't correct. Check the code and try again.";
 
 @Injectable()
 export class AuthService {
@@ -41,6 +65,9 @@ export class AuthService {
     @Inject(SUPABASE_CLIENT) private readonly anon: SupabaseClient | null,
     @Inject(SUPABASE_ADMIN_CLIENT) private readonly admin: SupabaseClient | null,
     private readonly otpService: OtpService,
+    private readonly auditService: AdminAuditService,
+    private readonly customerOnboardingPermissions: CustomerOnboardingPermissionService,
+    private readonly customerTerms: CustomerTermsService,
   ) {}
 
   /**
@@ -63,84 +90,48 @@ export class AuthService {
       `OTP send request received purpose=${dto.purpose} phoneTail=${phone10.slice(-4)}`,
     );
 
-    await this.otpService.assertResendAllowed(phone10, dto.purpose);
-
-    if (dto.purpose === 'register') {
-      const fullName = (dto.fullName ?? '').trim();
-      const email = (dto.email ?? '').trim().toLowerCase();
-      if (fullName.length < 2) {
-        throw new BadRequestException('fullName is required for registration OTP');
-      }
-      if (!email) {
-        throw new BadRequestException('email is required for registration OTP');
-      }
-      if (this.admin) {
-        const existing = await this.findProfileByPhoneOrEmail(
-          toE164India(phone10),
-          email,
-        );
-        if (existing) {
-          throw new ConflictException(
-            'An account with this mobile number or email already exists. Please log in.',
-          );
-        }
-      }
-      const result = await this.otpService.issueAndSendOtp({
-        phone: phone10,
-        purpose: 'register',
-        requestIp,
-      });
-      this.logger.log(
-        `OTP send completed purpose=register phoneTail=${phone10.slice(-4)} smsDispatched=true`,
-      );
-      return { ok: true, ...result };
+    if (dto.purpose === 'login') {
+      return this.sendLoginOtp(phone10, requestIp);
     }
 
-    // Login: send SMS only when an account exists; always return the same shape.
-    let shouldSend = false;
-    if (this.admin) {
-      const profile = await this.findProfileByPhone(
-        this.admin,
-        toE164India(phone10),
-      );
-      shouldSend = Boolean(profile?.email);
-      if (!shouldSend) {
-        const authUser = await this.findAuthUserByPhone(phone10);
-        shouldSend = Boolean(authUser?.email);
-      }
+    await this.otpService.assertResendAllowed(phone10, 'register');
+
+    const fullName = (dto.fullName ?? '').trim();
+    const email = (dto.email ?? '').trim().toLowerCase();
+    if (fullName.length < 2) {
+      throw new BadRequestException('fullName is required for registration OTP');
+    }
+    if (!email) {
+      throw new BadRequestException('email is required for registration OTP');
     }
 
-    if (shouldSend) {
-      const result = await this.otpService.issueAndSendOtp({
-        phone: phone10,
-        purpose: 'login',
-        requestIp,
-      });
-      this.logger.log(
-        `OTP send completed purpose=login phoneTail=${phone10.slice(-4)} smsDispatched=true`,
-      );
-      return { ok: true, ...result };
-    }
-
-    // Uniform response — do not disclose registration status.
-    this.otpService.enforceRequestRateLimits(phone10, requestIp);
-    this.otpService.noteRequestRateLimits(phone10, requestIp);
-    this.logger.log(
-      `OTP send completed purpose=login phoneTail=${phone10.slice(-4)} smsDispatched=false reason=no_matching_account`,
+    await this.customerOnboardingPermissions.assertCustomerPermissions(
+      REGISTER_ONBOARDING_PERMISSIONS,
     );
-    return {
-      ok: true,
-      cooldownSeconds: 60,
-      expiresInSeconds: 300,
-    };
+    const result = await this.otpService.issueAndSendOtp({
+      phone: phone10,
+      purpose: 'register',
+      requestIp,
+    });
+    this.logger.log(
+      `OTP send completed purpose=register phoneTail=${phone10.slice(-4)} smsDispatched=true`,
+    );
+    return { ok: true, ...result };
   }
 
   async register(dto: RegisterDto): Promise<AuthResponseDto> {
+    const acceptedTermsVersion = this.customerTerms.validateConsent(
+      dto.termsAccepted,
+      dto.termsVersion,
+    );
     await this.otpService.consumeOtp({
       phone: dto.phone,
       purpose: 'register',
       otp: dto.otp,
     });
+    await this.customerOnboardingPermissions.assertCustomerPermissions(
+      REGISTER_ONBOARDING_PERMISSIONS,
+    );
     this.assertConfigured();
     const anon = this.requireAnon();
 
@@ -158,8 +149,8 @@ export class AuthService {
     if (this.admin) {
       const existing = await this.findProfileByPhoneOrEmail(phoneE164, email);
       if (existing) {
-        throw new ConflictException(
-          'An account with this mobile number or email already exists. Please log in.',
+        throw new BadRequestException(
+          'Unable to complete registration with the supplied details.',
         );
       }
 
@@ -167,9 +158,9 @@ export class AuthService {
         await this.admin.auth.admin.createUser({
           email,
           password,
-          email_confirm: true,
+          email_confirm: false,
           phone: phoneE164,
-          phone_confirm: true,
+          phone_confirm: false,
           user_metadata: {
             full_name: fullName,
             phone: phoneE164,
@@ -191,12 +182,32 @@ export class AuthService {
           email,
           avatar_url: null,
         });
+        await this.customerTerms.recordAcceptance(
+          profile.id,
+          acceptedTermsVersion,
+        );
         // Fail closed: an account without the customer role cannot appear in
         // admin Customers / dashboard registeredCustomers.
         await this.assignCustomerRole(created.user.id);
+        const { error: confirmationError } =
+          await this.admin.auth.admin.updateUserById(created.user.id, {
+            email_confirm: true,
+            phone_confirm: true,
+          });
+        if (confirmationError) {
+          throw new ServiceUnavailableException(
+            'Unable to activate the account after saving Terms and Conditions acceptance.',
+          );
+        }
       } catch (error) {
-        // Avoid orphaned auth.users when profile or role assignment fails.
-        await this.admin.auth.admin.deleteUser(created.user.id);
+        const cleanupSucceeded = await this.cleanupNewRegistration(
+          created.user.id,
+        );
+        if (!cleanupSucceeded) {
+          throw new ServiceUnavailableException(
+            'Registration could not be completed. Account cleanup requires support.',
+          );
+        }
         throw error;
       }
 
@@ -211,12 +222,143 @@ export class AuthService {
     );
   }
 
+  getCustomerTermsVersion(): { termsVersion: string } {
+    return { termsVersion: this.customerTerms.getCurrentVersion() };
+  }
+
+  private async cleanupNewRegistration(userId: string): Promise<boolean> {
+    try {
+      const { error } = await this.admin!.auth.admin.deleteUser(userId);
+      if (!error) return true;
+      this.logger.error(
+        `Registration cleanup failed profileId=${userId} step=auth-user code=${error.code ?? 'unknown'}`,
+      );
+    } catch (error) {
+      this.logger.error(
+        `Registration cleanup failed profileId=${userId} step=auth-user code=${this.getErrorCode(error)}`,
+      );
+    }
+
+    try {
+      const { error } = await this.admin!
+        .from('profiles')
+        .delete()
+        .eq('id', userId);
+      if (!error) return false;
+      this.logger.error(
+        `Registration cleanup failed profileId=${userId} step=profile code=${error.code ?? 'unknown'}`,
+      );
+    } catch (error) {
+      this.logger.error(
+        `Registration cleanup failed profileId=${userId} step=profile code=${this.getErrorCode(error)}`,
+      );
+    }
+
+    return false;
+  }
+
+  private getErrorCode(error: unknown): string {
+    if (
+      typeof error === 'object' &&
+      error !== null &&
+      'code' in error &&
+      typeof error.code === 'string'
+    ) {
+      return error.code;
+    }
+    return 'unknown';
+  }
+
+  private async sendLoginOtp(
+    phone10: string,
+    requestIp?: string | null,
+  ): Promise<{ ok: true; cooldownSeconds: number; expiresInSeconds: number }> {
+    let rateLimitCheckPassed = false;
+    let rateLimitRecorded = false;
+    try {
+      this.otpService.enforceRequestRateLimits(phone10, requestIp);
+      rateLimitCheckPassed = true;
+      await this.otpService.assertResendAllowed(phone10, 'login');
+
+      let profileId: string | null = null;
+      let shouldSend = false;
+      if (this.admin) {
+        const profile = await this.findProfileByPhone(
+          this.admin,
+          toE164India(phone10),
+        );
+        if (profile?.email) {
+          profileId = profile.id;
+          shouldSend = true;
+        } else {
+          const authUser = await this.findAuthUserByPhone(phone10);
+          if (authUser?.email) {
+            profileId = authUser.id;
+            shouldSend = true;
+          }
+        }
+      }
+
+      if (
+        shouldSend &&
+        profileId &&
+        this.customerOnboardingPermissions.isAnyEnabled(
+          LOGIN_ONBOARDING_PERMISSIONS,
+        )
+      ) {
+        const legacyRole =
+          await this.customerOnboardingPermissions.getLegacyAdminConsoleRole(
+            profileId,
+          );
+        if (!legacyRole) {
+          await this.customerOnboardingPermissions.assertCustomerPermissions(
+            LOGIN_ONBOARDING_PERMISSIONS,
+          );
+        }
+      }
+
+      if (shouldSend) {
+        const result = await this.otpService.issueAndSendOtp({
+          phone: phone10,
+          purpose: 'login',
+          requestIp,
+        });
+        rateLimitRecorded = true;
+        this.logger.log(
+          `OTP send completed purpose=login phoneTail=${phone10.slice(-4)} smsDispatched=true`,
+        );
+        return { ok: true, ...result };
+      }
+
+      this.otpService.noteRequestRateLimits(phone10, requestIp);
+      rateLimitRecorded = true;
+    } catch (error) {
+      if (rateLimitCheckPassed && !rateLimitRecorded) {
+        this.otpService.noteRequestRateLimits(phone10, requestIp);
+      }
+      const status = error instanceof HttpException ? error.getStatus() : 'internal';
+      const errorType = error instanceof Error ? error.name : 'unknown';
+      this.logger.warn(
+        `Login OTP request suppressed to preserve account privacy status=${status} error=${errorType}`,
+      );
+    }
+
+    return GENERIC_LOGIN_OTP_RESPONSE;
+  }
+
   async login(dto: LoginDto): Promise<AuthResponseDto> {
-    await this.otpService.consumeOtp({
-      phone: dto.phone,
-      purpose: 'login',
-      otp: dto.otp,
-    });
+    try {
+      await this.otpService.consumeOtp({
+        phone: dto.phone,
+        purpose: 'login',
+        otp: dto.otp,
+      });
+    } catch (error) {
+      if (error instanceof UnauthorizedException) {
+        await this.recordRejectedOtpChallenge();
+      }
+      throw error;
+    }
     this.assertConfigured();
     const anon = this.requireAnon();
 
@@ -262,38 +404,55 @@ export class AuthService {
       );
     }
 
-    const password = this.accountPassword(phone10, profile.email);
-    let session: AuthSessionDto;
-    try {
-      session = await this.signInWithPassword(anon, profile.email, password);
-    } catch {
-      const { error } = await this.admin.auth.admin.updateUserById(profile.id, {
-        password,
-        email_confirm: true,
-        phone: phoneE164,
-        phone_confirm: true,
-        user_metadata: {
-          full_name: profile.full_name,
-          phone: phoneE164,
-        },
-      });
-      if (error) {
-        throw new UnauthorizedException(
-          'Unable to sign in with this mobile number. Please try again or register.',
+    const actorRoleCode = await this.getAdminConsoleRoleCode(profile.id);
+    if (
+      this.customerOnboardingPermissions.isAnyEnabled(
+        LOGIN_ONBOARDING_PERMISSIONS,
+      )
+    ) {
+      try {
+        const legacyRole =
+          await this.customerOnboardingPermissions.getLegacyAdminConsoleRole(
+            profile.id,
+          );
+        if (!legacyRole) {
+          await this.customerOnboardingPermissions.assertCustomerPermissions(
+            LOGIN_ONBOARDING_PERMISSIONS,
+          );
+        }
+      } catch (error) {
+        const errorType = error instanceof Error ? error.name : 'unknown';
+        this.logger.warn(
+          `Customer login rejected by the onboarding permission policy error=${errorType}.`,
         );
+        throw new UnauthorizedException(GENERIC_LOGIN_OTP_FAILURE);
       }
-      session = await this.signInWithPassword(anon, profile.email, password);
     }
+    const password = this.accountPassword(phone10, profile.email);
+    try {
+      const session = await this.signInWithPassword(
+        anon,
+        profile.email,
+        password,
+      );
+      const fresh = await this.upsertProfileRow(this.admin, {
+        id: profile.id,
+        full_name: profile.full_name,
+        phone: phoneE164,
+        email: profile.email,
+        avatar_url: profile.avatar_url,
+      });
 
-    const fresh = await this.upsertProfileRow(this.admin, {
-      id: profile.id,
-      full_name: profile.full_name,
-      phone: phoneE164,
-      email: profile.email,
-      avatar_url: profile.avatar_url,
-    });
-
-    return { profile: this.toProfileDto(fresh), session };
+      if (actorRoleCode) {
+        await this.recordAdminLogin(profile.id, actorRoleCode, 'success');
+      }
+      return { profile: this.toProfileDto(fresh), session };
+    } catch (error) {
+      if (actorRoleCode) {
+        await this.recordAdminLogin(profile.id, actorRoleCode, 'failed', error);
+      }
+      throw error;
+    }
   }
 
   async getProfile(accessToken: string): Promise<ProfileDto> {
@@ -486,8 +645,8 @@ export class AuthService {
 
   private mapAuthWriteError(message: string): never {
     if (/already|registered|exists/i.test(message)) {
-      throw new ConflictException(
-        'An account with this email or mobile number already exists. Please log in.',
+      throw new BadRequestException(
+        'Unable to complete registration with the supplied details.',
       );
     }
     if (/rate limit|too many/i.test(message)) {
@@ -513,6 +672,113 @@ export class AuthService {
       );
     }
     return this.toSessionDto(data.session);
+  }
+
+  private async getAdminConsoleRoleCode(
+    profileId: string,
+  ): Promise<'admin' | 'cook' | 'delivery_partner' | null> {
+    if (!this.admin) return null;
+    const { data, error } = await this.admin
+      .from('user_roles')
+      .select('roles(code)')
+      .eq('profile_id', profileId);
+    if (error) {
+      this.logger.error(
+        `Admin login role lookup failed code=${error.code ?? 'unknown'}`,
+      );
+      return null;
+    }
+
+    const assignments = (data ?? []) as Array<{
+      roles: { code: string }[] | { code: string } | null;
+    }>;
+    const codes = assignments.flatMap((assignment) =>
+      Array.isArray(assignment.roles)
+        ? assignment.roles.map((role) => role.code)
+        : assignment.roles
+          ? [assignment.roles.code]
+          : [],
+    );
+    if (codes.includes('admin')) return 'admin';
+    if (codes.includes('cook')) return 'cook';
+    if (codes.includes('delivery_partner')) return 'delivery_partner';
+    return null;
+  }
+
+  private async recordAdminLogin(
+    profileId: string,
+    roleCode: 'admin' | 'cook' | 'delivery_partner',
+    status: 'success' | 'failed',
+    error?: unknown,
+  ): Promise<void> {
+    let resultCode: string | null = null;
+    let httpStatus: number | null = null;
+    if (status === 'failed') {
+      httpStatus = error instanceof HttpException ? error.getStatus() : 500;
+      resultCode =
+        httpStatus === 401
+          ? 'authentication_rejected'
+          : httpStatus < 500
+            ? 'authentication_validation_failed'
+            : 'authentication_service_error';
+    }
+
+    try {
+      await this.auditService.record({
+        actorProfileId: profileId,
+        actorRoleCode: roleCode,
+        actionCode:
+          status === 'success' ? 'auth.login.succeeded' : 'auth.login.failed',
+        activityKind: 'login',
+        category: 'login_security',
+        moduleCode: 'settings_security',
+        status,
+        summary:
+          status === 'success'
+            ? 'Admin Console login succeeded'
+            : 'Admin Console login failed',
+        resultCode,
+        httpStatus,
+      });
+    } catch (auditError) {
+      const code =
+        typeof auditError === 'object' &&
+        auditError !== null &&
+        'status' in auditError
+          ? String(auditError.status)
+          : 'invalid_event';
+      this.logger.error(
+        `Admin login audit event failed status=${status} code=${code}`,
+      );
+    }
+  }
+
+  private async recordRejectedOtpChallenge(): Promise<void> {
+    try {
+      await this.auditService.record({
+        actorProfileId: null,
+        actorRoleCode: 'system',
+        actionCode: 'auth.login.otp_rejected',
+        activityKind: 'security',
+        category: 'login_security',
+        moduleCode: 'settings_security',
+        status: 'failed',
+        summary: 'OTP login challenge rejected',
+        resultCode: 'otp_rejected',
+        httpStatus: 401,
+        metadata: { failure_category: 'otp_rejected' },
+      });
+    } catch (auditError) {
+      const code =
+        typeof auditError === 'object' &&
+        auditError !== null &&
+        'status' in auditError
+          ? String(auditError.status)
+          : 'audit_failure';
+      this.logger.error(
+        `Anonymous OTP challenge audit event failed code=${code}`,
+      );
+    }
   }
 
   private async assertProfileIdentifiersAvailable(

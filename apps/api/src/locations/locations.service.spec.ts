@@ -161,7 +161,7 @@ describe('LocationsService', () => {
     expect(result).toEqual(rows);
   });
 
-  it('defaults limit to 10 and caps at 20', async () => {
+  it('defaults limit to 10 and caps at 200', async () => {
     const builder = createQueryBuilder({ data: [], error: null });
     const from = jest.fn().mockReturnValue(builder);
     const { service } = await createService({ from });
@@ -169,8 +169,8 @@ describe('LocationsService', () => {
     await service.search({ type: 'from_locality', q: 'a' });
     expect(builder.limit).toHaveBeenCalledWith(10);
 
-    await service.search({ type: 'from_locality', q: 'a', limit: 50 });
-    expect(builder.limit).toHaveBeenCalledWith(20);
+    await service.search({ type: 'from_locality', q: 'a', limit: 500 });
+    expect(builder.limit).toHaveBeenCalledWith(200);
   });
 
   it('throws 503 when the Supabase client is missing', async () => {

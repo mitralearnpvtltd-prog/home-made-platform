@@ -4,6 +4,10 @@ import { AdminController } from './admin.controller';
 import { AdminService } from './admin.service';
 import { AdminGuard } from '../auth/admin.guard';
 import { AuthGuard } from '../auth/auth.guard';
+import {
+  createKitchenPhotoUploadClaimId,
+  hashKitchenPhotoUploadToken,
+} from './admin-kitchen-photo-upload';
 
 /**
  * Mocked unit tests only — do not hit a live database.
@@ -153,6 +157,7 @@ function kitchenRow(
     is_verified: boolean;
     is_vegetarian: boolean | null;
     rating: number | null;
+    admin_rating: number | null;
     review_count: number;
     from_price: number | null;
     photo_url: string | null;
@@ -170,6 +175,7 @@ function kitchenRow(
       is_verified: cook.is_verified ?? true,
       is_vegetarian: cook.is_vegetarian === undefined ? true : cook.is_vegetarian,
       rating: cook.rating === undefined ? 4.5 : cook.rating,
+      admin_rating: cook.admin_rating ?? null,
       review_count: cook.review_count ?? 12,
       from_price: cook.from_price === undefined ? 99 : cook.from_price,
       photo_url: cook.photo_url ?? null,
@@ -187,6 +193,7 @@ const sampleRow = kitchenRow(SWATHI_ID, "Swathi's Kitchen", {
   display_name: 'Swathi',
   has_menu: true,
   is_verified: true,
+  admin_rating: 4.7,
 });
 
 describe('AdminService.listKitchens', () => {
@@ -213,10 +220,18 @@ describe('AdminService.listKitchens', () => {
       hasMenu: true,
       isVegetarian: true,
       rating: 4.5,
+      adminRating: 4.7,
       reviewCount: 12,
       fromPrice: 99,
       photoUrl: null,
       createdAt: sampleRow.created_at,
+      tagline: null,
+      description: null,
+      foodCategories: [],
+      availabilityStart: null,
+      availabilityEnd: null,
+      isActive: true,
+      archivedAt: null,
     });
     expect(mock.getOrders()).toEqual([
       { col: 'created_at', ascending: false },
@@ -486,13 +501,17 @@ describe('AdminService.createKitchen', () => {
   function createRpcMockClient(options: {
     data?: unknown;
     error?: { message: string } | null;
+    rpcImpl?: (name: string, args: unknown) => { data?: unknown; error?: { message: string } | null };
   }) {
     const calls: unknown[] = [];
     return {
       calls,
       client: {
-        rpc: jest.fn(async (_name: string, args: unknown) => {
+        rpc: jest.fn(async (name: string, args: unknown) => {
           calls.push(args);
+          if (options.rpcImpl) {
+            return options.rpcImpl(name, args);
+          }
           return {
             data: options.error ? null : (options.data ?? null),
             error: options.error ?? null,
@@ -511,6 +530,7 @@ describe('AdminService.createKitchen', () => {
     hasMenu: false,
     isVegetarian: true,
     rating: null,
+    adminRating: null,
     reviewCount: 0,
     fromPrice: 80,
     photoUrl: null,
@@ -543,23 +563,92 @@ describe('AdminService.createKitchen', () => {
     expect(result.photoUrl).toBeNull();
   });
 
-  it('passes an uploaded kitchen-photos URL into the existing RPC (mocked)', async () => {
+  it('rejects client-supplied photoUrl in the admin create flow', async () => {
     const photoUrl =
       'https://fdbdlwwangidgwydhhcq.supabase.co/storage/v1/object/public/kitchen-photos/admin-uploads/abcd.jpg';
     const mock = createRpcMockClient({
       data: { ...successPayload, photoUrl },
     });
     const service = new AdminService(mock.client as never);
-    const result = await service.createKitchen({
-      kitchenName: "Asha's Kitchen",
-      chefName: 'Asha',
-      photoUrl,
+
+    await expect(
+      service.createKitchen({
+        kitchenName: "Asha's Kitchen",
+        chefName: 'Asha',
+        photoUrl: photoUrl as any,
+      }),
+    ).rejects.toMatchObject({
+      status: 400,
+      message: expect.stringContaining('Client-supplied photo URLs are not allowed'),
     });
-    expect(mock.client.rpc).toHaveBeenCalledWith(
-      'admin_create_home_chef',
-      expect.objectContaining({ p_photo_url: photoUrl }),
+    expect(mock.client.rpc).not.toHaveBeenCalled();
+  });
+
+  it('accepts photoUploadToken and creates through photo-claim RPC', async () => {
+    const mock = createRpcMockClient({
+      rpcImpl: (name: string) => {
+        if (name === 'admin_create_home_chef_with_photo_claim') {
+          return {
+            data: {
+              ...successPayload,
+              photoUrl: 'https://trusted/photo.jpg',
+              description: 'Fresh home meals',
+              foodCategories: ['Meals', 'Lunch'],
+              availabilityStart: '08:00:00',
+              availabilityEnd: '14:00:00',
+              isVegetarian: true,
+            },
+            error: null,
+          };
+        }
+        return { data: successPayload, error: null };
+      },
+    });
+    const service = new AdminService(mock.client as never);
+
+    const result = await service.createKitchen(
+      {
+        kitchenName: "Asha's Kitchen",
+        chefName: 'Asha',
+        description: 'Fresh home meals',
+        tagline: 'Homestyle',
+        offerLabel: '10% off',
+        offerType: 'meals-snacks',
+        fromPrice: 120,
+        isVegetarian: true,
+        foodCategories: ['Meals', 'Lunch'],
+        availabilityStart: '08:00',
+        availabilityEnd: '14:00',
+        photoUploadToken: 'abcdefghijklmnopqrstuvwxyzABCDEF0123456789_-',
+      } as any,
+      'admin-1',
     );
-    expect(result.photoUrl).toBe(photoUrl);
+
+    expect(result.photoUrl).toBe('https://trusted/photo.jpg');
+    expect(mock.client.rpc).toHaveBeenCalledWith(
+      'admin_create_home_chef_with_photo_claim',
+      expect.objectContaining({
+        p_kitchen_name: "Asha's Kitchen",
+        p_chef_name: 'Asha',
+        p_tagline: 'Homestyle',
+        p_blurb: 'Fresh home meals',
+        p_offer_label: '10% off',
+        p_offer_type: 'meals-snacks',
+        p_from_price: 120,
+        p_photo_url: null,
+        p_is_vegetarian: true,
+        p_food_categories: ['Meals', 'Lunch'],
+        p_availability_start: '08:00',
+        p_availability_end: '14:00',
+      }),
+    );
+    const photoClaimCall = mock.client.rpc.mock.calls.find(
+      (call: [string, unknown]) =>
+        call[0] === 'admin_create_home_chef_with_photo_claim',
+    );
+    expect(photoClaimCall?.[1] as Record<string, unknown>).not.toHaveProperty(
+      'p_description',
+    );
   });
 
   it('maps duplicate kitchen name to ConflictException (HTTP 409) — mocked', async () => {
@@ -602,7 +691,7 @@ describe('AdminService.createKitchen', () => {
     ).rejects.toMatchObject({ message: 'kitchen_name is required' });
   });
 
-  it('maps RPC photo_url validation errors to BadRequestException (HTTP 400) — mocked', async () => {
+  it('rejects client-supplied photoUrl before RPC even when URL looks storage-hosted (mocked)', async () => {
     const mock = createRpcMockClient({
       error: {
         message:
@@ -615,12 +704,13 @@ describe('AdminService.createKitchen', () => {
         kitchenName: "Asha's Kitchen",
         chefName: 'Asha',
         photoUrl:
-          'https://fdbdlwwangidgwydhhcq.supabase.co/storage/v1/object/public/kitchen-photos/Asha/Asha.jpeg',
+          'https://fdbdlwwangidgwydhhcq.supabase.co/storage/v1/object/public/kitchen-photos/Asha/Asha.jpeg' as any,
       }),
     ).rejects.toMatchObject({
       status: 400,
-      message: expect.stringContaining('photo_url'),
+      message: expect.stringContaining('Client-supplied photo URLs are not allowed'),
     });
+    expect(mock.client.rpc).not.toHaveBeenCalled();
   });
 
   it('maps missing RPC / permission errors to ServiceUnavailableException', async () => {
@@ -637,7 +727,7 @@ describe('AdminService.createKitchen', () => {
         chefName: 'Asha',
       }),
     ).rejects.toMatchObject({
-      message: expect.stringContaining('20261152000000_admin_create_home_chef_lock_and_photo'),
+      message: expect.stringContaining('required admin kitchen migrations'),
     });
     logSpy.mockRestore();
   });
@@ -671,6 +761,301 @@ describe('AdminService.createKitchen', () => {
     });
     expect(mock.calls[0]).toMatchObject({ p_from_price: null });
     expect(result.fromPrice).toBeNull();
+  });
+
+  it('creates kitchen without meals and without kitchen photo via admin_create_home_chef', async () => {
+    const mock = createRpcMockClient({ data: successPayload });
+    const service = new AdminService(mock.client as never);
+
+    await service.createKitchen({
+      kitchenName: "Asha's Kitchen",
+      chefName: 'Asha',
+    });
+
+    expect(mock.client.rpc).toHaveBeenCalledTimes(1);
+    expect(mock.client.rpc).toHaveBeenCalledWith(
+      'admin_create_home_chef',
+      expect.objectContaining({
+        p_kitchen_name: "Asha's Kitchen",
+        p_chef_name: 'Asha',
+        p_photo_url: null,
+      }),
+    );
+    expect(mock.calls[0]).not.toHaveProperty('p_meals');
+  });
+
+  it('creates kitchen with meals but no photos via admin_create_home_chef_with_meals', async () => {
+    const mock = createRpcMockClient({
+      data: { ...successPayload, hasMenu: true },
+    });
+    const service = new AdminService(mock.client as never);
+
+    await service.createKitchen(
+      {
+        kitchenName: "Asha's Kitchen",
+        chefName: 'Asha',
+        meals: [
+          {
+            name: 'Idli',
+            description: 'Soft idli',
+            price: 60,
+            categoryCode: 'breakfast',
+            isVegetarian: true,
+          },
+        ],
+      } as any,
+      'admin-1',
+    );
+
+    expect(mock.client.rpc).toHaveBeenCalledWith(
+      'admin_create_home_chef_with_meals',
+      expect.objectContaining({
+        p_kitchen_name: "Asha's Kitchen",
+        p_photo_url: null,
+        p_meals: [
+          expect.objectContaining({
+            name: 'Idli',
+            description: 'Soft idli',
+            price: 60,
+            categoryCode: 'breakfast',
+            isVegetarian: true,
+            photoTokenHash: null,
+            photoClaimId: null,
+          }),
+        ],
+      }),
+    );
+  });
+
+  it('creates kitchen with meals and meal photos via admin_create_home_chef_with_meal_photo_claims', async () => {
+    const token = 'abcdefghijklmnopqrstuvwxyzABCDEF0123456789_-';
+    const tokenHash = hashKitchenPhotoUploadToken(token);
+    const claimId = createKitchenPhotoUploadClaimId(tokenHash, 'admin-1');
+    const mock = createRpcMockClient({
+      rpcImpl: (name: string) => {
+        if (name === 'admin_create_home_chef_with_meal_photo_claims') {
+          return { data: { ...successPayload, hasMenu: true }, error: null };
+        }
+        return { data: successPayload, error: null };
+      },
+    });
+    const service = new AdminService(mock.client as never);
+
+    await service.createKitchen(
+      {
+        kitchenName: "Asha's Kitchen",
+        chefName: 'Asha',
+        meals: [
+          {
+            name: 'Dosa',
+            description: 'Crispy dosa',
+            price: 90,
+            categoryCode: 'meals',
+            isVegetarian: false,
+            photoUploadToken: token,
+          },
+        ],
+      } as any,
+      'admin-1',
+    );
+
+    expect(mock.client.rpc).toHaveBeenCalledWith(
+      'admin_create_home_chef_with_meal_photo_claims',
+      expect.objectContaining({
+        p_admin_id: 'admin-1',
+        p_kitchen_name: "Asha's Kitchen",
+        p_meals: [
+          expect.objectContaining({
+            name: 'Dosa',
+            description: 'Crispy dosa',
+            price: 90,
+            categoryCode: 'meals',
+            isVegetarian: false,
+            photoTokenHash: tokenHash,
+            photoClaimId: claimId,
+          }),
+        ],
+      }),
+    );
+  });
+
+  it('creates kitchen photo together with meals via admin_create_home_chef_with_photo_claim_with_meals', async () => {
+    const kitchenToken = 'abcdefghijklmnopqrstuvwxyzABCDEF0123456789_-';
+    const mealToken = 'bbcdefghijklmnopqrstuvwxyzABCDEF0123456789_-';
+    const mealTokenHash = hashKitchenPhotoUploadToken(mealToken);
+    const mealClaimId = createKitchenPhotoUploadClaimId(mealTokenHash, 'admin-1');
+    const mock = createRpcMockClient({
+      rpcImpl: (name: string) => {
+        if (name === 'admin_create_home_chef_with_photo_claim_with_meals') {
+          return { data: { ...successPayload, hasMenu: true }, error: null };
+        }
+        return { data: successPayload, error: null };
+      },
+    });
+    const service = new AdminService(mock.client as never);
+
+    await service.createKitchen(
+      {
+        kitchenName: "Asha's Kitchen",
+        chefName: 'Asha',
+        photoUploadToken: kitchenToken,
+        meals: [
+          {
+            name: 'Poori',
+            price: 70,
+            categoryCode: 'breakfast',
+            isVegetarian: true,
+            photoUploadToken: mealToken,
+          },
+        ],
+      } as any,
+      'admin-1',
+    );
+
+    const call = mock.client.rpc.mock.calls.find(
+      (c: [string, unknown]) => c[0] === 'admin_create_home_chef_with_photo_claim_with_meals',
+    );
+    expect(call).toBeDefined();
+    expect(call![1]).toEqual(
+      expect.objectContaining({
+        p_admin_id: 'admin-1',
+        p_kitchen_name: "Asha's Kitchen",
+        p_photo_url: null,
+        p_meals: [
+          expect.objectContaining({
+            name: 'Poori',
+            price: 70,
+            categoryCode: 'breakfast',
+            isVegetarian: true,
+            photoTokenHash: mealTokenHash,
+            photoClaimId: mealClaimId,
+          }),
+        ],
+      }),
+    );
+    expect(call![1] as Record<string, unknown>).not.toHaveProperty('p_description');
+  });
+
+  it('rejects client-supplied meal photo URLs before RPC', async () => {
+    const mock = createRpcMockClient({ data: successPayload });
+    const service = new AdminService(mock.client as never);
+
+    await expect(
+      service.createKitchen(
+        {
+          kitchenName: "Asha's Kitchen",
+          chefName: 'Asha',
+          meals: [
+            {
+              name: 'Idli',
+              price: 60,
+              categoryCode: 'breakfast',
+              isVegetarian: true,
+              photoUrl: 'https://example.com/evil.jpg',
+            },
+          ],
+        } as any,
+        'admin-1',
+      ),
+    ).rejects.toMatchObject({
+      status: 400,
+      message: expect.stringContaining('client-supplied photo URLs are not allowed'),
+    });
+    expect(mock.client.rpc).not.toHaveBeenCalled();
+  });
+
+  it('cleans up unconsumed meal photo claims when create RPC fails', async () => {
+    const token = 'abcdefghijklmnopqrstuvwxyzABCDEF0123456789_-';
+    const tokenHash = hashKitchenPhotoUploadToken(token);
+    const claimId = createKitchenPhotoUploadClaimId(tokenHash, 'admin-1');
+    const mock = createRpcMockClient({
+      rpcImpl: (name: string) => {
+        if (name === 'admin_create_home_chef_with_meal_photo_claims') {
+          return { data: null, error: { message: 'meal insert failed' } };
+        }
+        return { data: successPayload, error: null };
+      },
+    });
+    const service = new AdminService(mock.client as never);
+    const cleanupSpy = jest
+      .spyOn(service as any, 'cleanupMealPhotoClaimsAfterFailure')
+      .mockResolvedValue(undefined);
+
+    await expect(
+      service.createKitchen(
+        {
+          kitchenName: "Asha's Kitchen",
+          chefName: 'Asha',
+          meals: [
+            {
+              name: 'Idli',
+              price: 60,
+              categoryCode: 'breakfast',
+              isVegetarian: true,
+              photoUploadToken: token,
+            },
+          ],
+        } as any,
+        'admin-1',
+      ),
+    ).rejects.toBeDefined();
+
+    expect(cleanupSpy).toHaveBeenCalledWith(
+      mock.client,
+      [
+        expect.objectContaining({
+          photoTokenHash: tokenHash,
+          photoClaimId: claimId,
+        }),
+      ],
+      'admin-1',
+    );
+  });
+
+  it('never deletes consumed or referenced photo uploads during atomic-create cleanup', async () => {
+    const warnSpy = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    const mock = {
+      rpc: jest.fn(async (name: string) => {
+        if (name === 'admin_release_claimed_kitchen_photo_upload_for_cleanup') {
+          return { data: null, error: { message: 'already consumed' } };
+        }
+        if (name === 'admin_request_kitchen_photo_upload_cleanup') {
+          return { data: null, error: { message: 'should not be called' } };
+        }
+        return { data: null, error: null };
+      }),
+    };
+    const service = new AdminService(mock as never);
+    const attemptCleanupSpy = jest.spyOn(service as any, 'attemptDurableKitchenPhotoCleanup');
+    const intentSpy = jest.spyOn(service as any, 'requestKitchenPhotoUploadCleanupIntent');
+
+    await (service as any).cleanupUploadAfterAtomicCreateFailure(
+      mock,
+      'token-hash',
+      'admin-1',
+      'claim-1',
+    );
+
+    expect(attemptCleanupSpy).not.toHaveBeenCalled();
+    expect(intentSpy).not.toHaveBeenCalled();
+
+    mock.rpc.mockImplementation(async (name: string) => {
+      if (name === 'admin_release_claimed_kitchen_photo_upload_for_cleanup') {
+        return { data: null, error: { message: 'consume claim mismatch' } };
+      }
+      return { data: null, error: null };
+    });
+
+    await (service as any).cleanupUploadAfterAtomicCreateFailure(
+      mock,
+      'token-hash',
+      'admin-1',
+      'claim-1',
+    );
+
+    expect(attemptCleanupSpy).not.toHaveBeenCalled();
+    expect(intentSpy).not.toHaveBeenCalled();
+    warnSpy.mockRestore();
   });
 });
 

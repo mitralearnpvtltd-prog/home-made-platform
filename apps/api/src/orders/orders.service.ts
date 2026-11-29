@@ -62,6 +62,7 @@ export class OrdersService {
       p_journey_date: dto.journeyDate?.trim() || null,
       p_bus_number: dto.busNumber?.trim() || null,
       p_seat_number: dto.seatNumber?.trim() || null,
+      p_payment_method: dto.paymentMethod ?? null,
     });
 
     if (error) {
@@ -85,6 +86,7 @@ export class OrdersService {
         kitchen_id,
         status,
         payment_status,
+        payment_method,
         total,
         currency,
         journey_date,
@@ -107,34 +109,74 @@ export class OrdersService {
       }
     >;
 
-    return rows.map((row) => {
-      const mappedItems: OrderItemDto[] = (row.order_items ?? []).map((item) => ({
-        id: item.id,
-        dishId: item.dish_id,
-        dishCode: item.dish_code,
-        dishName: item.dish_name,
-        unitPrice: this.toNumber(item.unit_price),
-        quantity: item.quantity,
-        lineTotal: this.toNumber(item.line_total),
-      }));
-      const itemCount = mappedItems.reduce((sum, item) => sum + Number(item.quantity), 0);
-      return {
-        id: row.id,
-        orderNumber: row.order_number,
-        kitchenId: row.kitchen_id,
-        kitchenName: this.kitchenName(row),
-        status: row.status as OrderStatus,
-        paymentStatus: row.payment_status as PaymentStatus,
-        total: this.toNumber(row.total),
-        currency: row.currency,
-        itemCount,
-        primaryItemName: mappedItems[0]?.dishName ?? null,
-        items: mappedItems,
-        journeyDate: row.journey_date,
-        pickupTime: row.pickup_time,
-        createdAt: row.created_at,
-      };
-    });
+    return rows.map((row) => this.toOrderListItem(row));
+  }
+
+  async listOrderHistory(userId: string): Promise<OrderListItemDto[]> {
+    const client = this.requireAdmin();
+    const { data, error } = await client
+      .from('orders')
+      .select(
+        `
+        id,
+        order_number,
+        kitchen_id,
+        status,
+        payment_status,
+        payment_method,
+        total,
+        currency,
+        journey_date,
+        pickup_time,
+        created_at,
+        kitchens ( name ),
+        order_items ( id, dish_id, dish_code, dish_name, unit_price, quantity, line_total )
+      `,
+      )
+      .eq('user_id', userId)
+      .in('status', ['completed', 'cancelled'])
+      .order('created_at', { ascending: false });
+
+    if (error) {
+      this.throwReadError(error.message, 'Unable to load order history');
+    }
+
+    const rows = (data ?? []) as Array<
+      OrderRow & {
+        order_items?: OrderItemRow[] | null;
+      }
+    >;
+    return rows.map((row) => this.toOrderListItem(row));
+  }
+
+  async reorder(
+    userId: string,
+    orderId: string,
+  ): Promise<{ cartId: string; kitchenId: string; itemsAdded: number }> {
+    const { data, error } = await this.requireAdmin().rpc(
+      'customer_reorder_from_order',
+      {
+        p_customer_profile_id: userId,
+        p_order_id: orderId,
+      },
+    );
+    if (error) this.throwReorderError(error);
+    if (
+      !data ||
+      typeof data !== 'object' ||
+      typeof data.cartId !== 'string' ||
+      typeof data.kitchenId !== 'string' ||
+      typeof data.itemsAdded !== 'number'
+    ) {
+      throw new ServiceUnavailableException(
+        'Reorder did not return a valid cart result.',
+      );
+    }
+    return {
+      cartId: data.cartId,
+      kitchenId: data.kitchenId,
+      itemsAdded: data.itemsAdded,
+    };
   }
 
   async getOrder(userId: string, orderId: string): Promise<OrderDto> {
@@ -370,6 +412,7 @@ export class OrdersService {
       kitchenName: this.kitchenName(row),
       status: row.status as OrderStatus,
       paymentStatus: row.payment_status as PaymentStatus,
+      paymentMethod: (row.payment_method as OrderDto['paymentMethod']) ?? null,
       collectorName: row.collector_name,
       collectorPhone: row.collector_phone,
       collectionPoint: row.collection_point,
@@ -391,6 +434,41 @@ export class OrdersService {
       itemCount: mappedItems.reduce((sum, item) => sum + item.quantity, 0),
       createdAt: row.created_at,
       updatedAt: row.updated_at,
+    };
+  }
+
+  private toOrderListItem(
+    row: OrderRow & { order_items?: OrderItemRow[] | null },
+  ): OrderListItemDto {
+    const mappedItems: OrderItemDto[] = (row.order_items ?? []).map((item) => ({
+      id: item.id,
+      dishId: item.dish_id,
+      dishCode: item.dish_code,
+      dishName: item.dish_name,
+      unitPrice: this.toNumber(item.unit_price),
+      quantity: item.quantity,
+      lineTotal: this.toNumber(item.line_total),
+    }));
+    return {
+      id: row.id,
+      orderNumber: row.order_number,
+      kitchenId: row.kitchen_id,
+      kitchenName: this.kitchenName(row),
+      status: row.status as OrderStatus,
+      paymentStatus: row.payment_status as PaymentStatus,
+      paymentMethod:
+        (row.payment_method as OrderListItemDto['paymentMethod']) ?? null,
+      total: this.toNumber(row.total),
+      currency: row.currency,
+      itemCount: mappedItems.reduce(
+        (sum, item) => sum + Number(item.quantity),
+        0,
+      ),
+      primaryItemName: mappedItems[0]?.dishName ?? null,
+      items: mappedItems,
+      journeyDate: row.journey_date,
+      pickupTime: row.pickup_time,
+      createdAt: row.created_at,
     };
   }
 
@@ -419,6 +497,11 @@ export class OrdersService {
     const lower = message.toLowerCase();
     if (/cart is empty/i.test(message)) {
       throw new BadRequestException('Your Meal Bag is empty. Add food before placing an order.');
+    }
+    if (/kitchen is unavailable/i.test(message)) {
+      throw new BadRequestException(
+        'This kitchen is currently unavailable and cannot accept orders.',
+      );
     }
     if (/unavailable/i.test(message)) {
       throw new BadRequestException(
@@ -479,5 +562,26 @@ export class OrdersService {
       );
     }
     this.throwReadError(message, 'Unable to delete order');
+  }
+
+  private throwReorderError(error: { code?: string; message: string }): never {
+    if (error.code === 'P0002') {
+      throw new NotFoundException('Order not found.');
+    }
+    if (error.code === '22023') {
+      throw new BadRequestException(
+        'This order cannot be reordered. Check kitchen and dish availability or clear your cart first.',
+      );
+    }
+    if (
+      /does not exist|function .*customer_reorder_from_order/i.test(
+        error.message,
+      )
+    ) {
+      throw new ServiceUnavailableException(
+        'Reorder support is not ready. Apply migration 20261174000000_customer_permissions_backend_support.sql.',
+      );
+    }
+    throw new ServiceUnavailableException('Unable to reorder this order.');
   }
 }

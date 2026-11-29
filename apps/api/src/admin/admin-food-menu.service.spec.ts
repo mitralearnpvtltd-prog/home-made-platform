@@ -18,6 +18,8 @@ function createFoodMenuMock(options: {
   detailRow?: unknown | null;
   categoryRows?: unknown[];
   kitchenSearchRows?: unknown[];
+  cookSearchRows?: unknown[];
+  kitchensByCookRows?: unknown[];
   countTotal?: number;
   countAvailable?: number;
   countOutOfStock?: number;
@@ -35,6 +37,8 @@ function createFoodMenuMock(options: {
       { id: 'cat-snacks', code: 'snacks', name: 'Snacks', sort_order: 3 },
     ],
     kitchenSearchRows = [],
+    cookSearchRows = [],
+    kitchensByCookRows = [],
     countTotal = listCount,
     countAvailable = 0,
     countOutOfStock = 0,
@@ -47,6 +51,7 @@ function createFoodMenuMock(options: {
   let selectCols = '';
   let headCount = false;
   let availableFilter: boolean | undefined;
+  const updates: Array<{ table: string; payload: unknown }> = [];
 
   const builder: Record<string, unknown> = {};
   builder.select = jest.fn((cols: string, opts?: { count?: string; head?: boolean }) => {
@@ -69,9 +74,16 @@ function createFoodMenuMock(options: {
     filters.push({ op: 'or', val: expr });
     return builder;
   });
+  builder.in = jest.fn((col: string, vals: unknown) => {
+    filters.push({ op: 'in', col, val: vals });
+    return builder;
+  });
   builder.order = jest.fn(() => builder);
   builder.range = jest.fn(() => builder);
-  builder.update = jest.fn(() => builder);
+  builder.update = jest.fn((payload: unknown) => {
+    updates.push({ table: lastTable, payload });
+    return builder;
+  });
   builder.delete = jest.fn(() => builder);
   builder.maybeSingle = jest.fn(() => {
     if (lastTable === 'food_categories') {
@@ -108,9 +120,18 @@ function createFoodMenuMock(options: {
         count: categoryRows.length,
       }).then(onFulfilled, onRejected);
     }
-    if (lastTable === 'kitchens') {
+    if (lastTable === 'cooks') {
       return Promise.resolve({
-        data: kitchenSearchRows,
+        data: cookSearchRows,
+        error: null,
+      }).then(onFulfilled, onRejected);
+    }
+    if (lastTable === 'kitchens') {
+      const hasCookIdIn = filters.some(
+        (f) => f.op === 'in' && f.col === 'cook_id',
+      );
+      return Promise.resolve({
+        data: hasCookIdIn ? kitchensByCookRows : kitchenSearchRows,
         error: null,
       }).then(onFulfilled, onRejected);
     }
@@ -147,6 +168,7 @@ function createFoodMenuMock(options: {
 
   return {
     filters,
+    updates,
     client: {
       from: jest.fn((table: string) => {
         lastTable = table;
@@ -155,7 +177,26 @@ function createFoodMenuMock(options: {
         availableFilter = undefined;
         (builder.update as jest.Mock).mockClear?.();
         (builder.delete as jest.Mock).mockClear?.();
-        return builder;
+        const tableAtFrom = table;
+        const wrapper: any = new Proxy(builder, {
+          get(target, prop) {
+            if (prop === 'then') {
+              return (onFulfilled?: (value: unknown) => unknown, onRejected?: (reason: unknown) => unknown) => {
+                lastTable = tableAtFrom;
+                return (target.then as any)(onFulfilled, onRejected);
+              };
+            }
+            const value = (target as any)[prop];
+            if (typeof value === 'function') {
+              return (...args: unknown[]) => {
+                const result = value.apply(target, args);
+                return result === target ? wrapper : result;
+              };
+            }
+            return value;
+          },
+        });
+        return wrapper;
       }),
     },
     builder,
@@ -229,6 +270,30 @@ describe('AdminFoodMenuService', () => {
     expect(result.items[0]?.isAvailable).toBe(true);
   });
 
+  it('searches by chef name through kitchen/cook lookup', async () => {
+    const mock = createFoodMenuMock({
+      listRows: [sampleDish],
+      kitchenSearchRows: [],
+      cookSearchRows: [{ id: 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11' }],
+      kitchensByCookRows: [
+        { id: 'b0eebc99-9c0b-4ef8-bb6d-6bb9bd380b11' },
+      ],
+    });
+    const service = new AdminFoodMenuService(mock.client as never);
+    const result = await service.listItems({
+      page: 1,
+      pageSize: 20,
+      q: 'Swathi',
+    });
+
+    expect(result.items).toHaveLength(1);
+    const orFilter = mock.filters.find((f) => f.op === 'or');
+    expect(String(orFilter?.val)).toContain('name.ilike.%Swathi%');
+    expect(String(orFilter?.val)).toContain(
+      'kitchen_id.in.(b0eebc99-9c0b-4ef8-bb6d-6bb9bd380b11)',
+    );
+  });
+
   it('filters out-of-stock via available=false', async () => {
     const mock = createFoodMenuMock({
       listRows: [{ ...sampleDish, is_available: false }],
@@ -264,6 +329,10 @@ describe('AdminFoodMenuService', () => {
     expect(oos.id).toBe(sampleDish.id);
     const restored = await service.setAvailability(sampleDish.id, true);
     expect(restored.id).toBe(sampleDish.id);
+    expect(mock.updates).toEqual([
+      { table: 'dishes', payload: { is_available: false } },
+      { table: 'dishes', payload: { is_available: true } },
+    ]);
   });
 
   it('deletes an item', async () => {

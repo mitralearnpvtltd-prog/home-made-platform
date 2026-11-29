@@ -1,12 +1,25 @@
 import { Transform } from 'class-transformer';
 import {
   IsEmail,
+  IsBoolean,
+  IsIn,
   IsNotEmpty,
   IsString,
   Matches,
   MaxLength,
   MinLength,
 } from 'class-validator';
+
+function preserveRawBoolean({
+  obj,
+  key,
+}: {
+  obj: unknown;
+  key: string | symbol;
+}): unknown {
+  if (typeof obj !== 'object' || obj === null) return undefined;
+  return (obj as Record<string | symbol, unknown>)[key];
+}
 
 function trimString({ value }: { value: unknown }): unknown {
   return typeof value === 'string' ? value.trim() : value;
@@ -39,4 +52,17 @@ export class RegisterDto {
   @IsString()
   @Matches(/^\d{4}$/, { message: 'otp must be a 4-digit code' })
   otp!: string;
+
+  @Transform(preserveRawBoolean)
+  @IsBoolean()
+  @IsIn([true], { message: 'termsAccepted must be true' })
+  termsAccepted!: boolean;
+
+  @Transform(trimString)
+  @IsString()
+  @IsNotEmpty({ message: 'termsVersion is required' })
+  @Matches(/^[a-z0-9][a-z0-9._-]{0,79}$/, {
+    message: 'termsVersion must be a valid version identifier',
+  })
+  termsVersion!: string;
 }

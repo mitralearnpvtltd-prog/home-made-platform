@@ -28,10 +28,12 @@ function createFinanceMock(options: {
 
   const filters: FilterCall[] = [];
   let selectCols = '';
+  const selections: string[] = [];
 
   const builder: Record<string, unknown> = {};
   builder.select = jest.fn((cols: string) => {
     selectCols = cols;
+    selections.push(cols);
     return builder;
   });
   builder.eq = jest.fn((col: string, val: unknown) => {
@@ -75,6 +77,7 @@ function createFinanceMock(options: {
 
   return {
     filters,
+    selections,
     client: {
       from: jest.fn(() => builder),
     },
@@ -168,6 +171,29 @@ describe('AdminFinanceService', () => {
     expect(result.items[0]?.paymentDate).toBe('2026-11-10T10:05:00.000Z');
     expect(result.items[0]?.paymentProvider).toBe('cashfree');
     expect(result.items[0]?.customer?.fullName).toBe('Mitra');
+  });
+
+  it('uses the customer FK embed for transaction list, detail, and export queries', async () => {
+    const mock = createFinanceMock({
+      listRows: [sampleRow],
+      listCount: 1,
+      detailRow: sampleRow,
+    });
+    const service = new AdminFinanceService(mock.client as never);
+
+    await service.listTransactions({ month: '2026-11' });
+    await service.getTransaction(sampleRow.id);
+    await service.exportCsv({ month: '2026-11' });
+
+    const profileSelections = mock.selections.filter((select) =>
+      select.includes('profiles'),
+    );
+    expect(profileSelections).toHaveLength(3);
+    for (const select of profileSelections) {
+      expect(select.replace(/\s+/g, '')).toContain(
+        'profiles:profiles!orders_user_id_profiles_restrict_fkey(id,full_name,email,phone)',
+      );
+    }
   });
 
   it('falls back paymentDate to created_at when unverified', async () => {

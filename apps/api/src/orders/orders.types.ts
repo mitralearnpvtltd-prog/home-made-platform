@@ -8,6 +8,15 @@ export type OrderStatus =
 
 export type PaymentStatus = 'pending' | 'paid' | 'failed' | 'refunded';
 
+export type OrderPaymentMethod =
+  | 'cash_on_delivery'
+  | 'phonepe'
+  | 'google_pay'
+  | 'paytm'
+  | 'upi'
+  | 'net_banking'
+  | 'card';
+
 export type OrderItemDto = {
   id: string;
   dishId: string | null;
@@ -25,6 +34,7 @@ export type OrderDto = {
   kitchenName: string | null;
   status: OrderStatus;
   paymentStatus: PaymentStatus;
+  paymentMethod: OrderPaymentMethod | null;
   collectorName: string;
   collectorPhone: string;
   collectionPoint: string | null;
@@ -55,6 +65,7 @@ export type OrderListItemDto = {
   kitchenName: string | null;
   status: OrderStatus;
   paymentStatus: PaymentStatus;
+  paymentMethod: OrderPaymentMethod | null;
   total: number;
   currency: string;
   itemCount: number;
@@ -90,6 +101,7 @@ export type OrderRow = {
   source_cart_id: string | null;
   status: string;
   payment_status: string;
+  payment_method: string | null;
   collector_name: string;
   collector_phone: string;
   collection_point: string | null;

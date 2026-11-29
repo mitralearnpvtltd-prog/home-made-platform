@@ -10,17 +10,33 @@ import {
 } from '@nestjs/common';
 import type { Request } from 'express';
 import { AuthGuard, type AuthedRequest } from './auth.guard';
+import {
+  CustomerPermissionGuard,
+  RequireCustomerPermission,
+} from './customer-permission.guard';
 import { AuthService } from './auth.service';
 import { LoginDto } from './dto/login.dto';
 import { RegisterDto } from './dto/register.dto';
 import { SendOtpDto } from './dto/send-otp.dto';
 import { UpdateProfileDto } from './dto/update-profile.dto';
+import { CustomerAccountActionDto } from './dto/customer-account-action.dto';
+import { CustomerAccountService } from './customer-account.service';
+import { CustomerTermsService } from './customer-terms.service';
+
+const CUSTOMER_ACCOUNT_PERMISSION = {
+  requireCustomerRole: true,
+  requireRolloutEnabled: true,
+} as const;
 
 @Controller('auth')
 export class AuthController {
   private readonly logger = new Logger(AuthController.name);
 
-  constructor(private readonly authService: AuthService) {}
+  constructor(
+    private readonly authService: AuthService,
+    private readonly customerAccount: CustomerAccountService,
+    private readonly customerTerms: CustomerTermsService,
+  ) {}
 
   @Post('otp/send')
   sendOtp(@Body() body: SendOtpDto, @Req() request: Request) {
@@ -46,20 +62,60 @@ export class AuthController {
     return this.authService.register(body);
   }
 
+  @Get('customer-terms-version')
+  getCustomerTermsVersion() {
+    return this.authService.getCustomerTermsVersion();
+  }
+
   @Post('login')
   login(@Body() body: LoginDto) {
     return this.authService.login(body);
   }
 
   @Get('me')
-  @UseGuards(AuthGuard)
+  @UseGuards(AuthGuard, CustomerPermissionGuard)
+  @RequireCustomerPermission('customer_profile_management.view_own_profile')
   me(@Req() request: AuthedRequest) {
     return this.authService.getProfile(request.authUser!.accessToken);
   }
 
   @Patch('me')
-  @UseGuards(AuthGuard)
+  @UseGuards(AuthGuard, CustomerPermissionGuard)
+  @RequireCustomerPermission('customer_profile_management.edit_own_profile')
   updateMe(@Req() request: AuthedRequest, @Body() body: UpdateProfileDto) {
     return this.authService.updateProfile(request.authUser!.accessToken, body);
+  }
+
+  @Get('me/account')
+  @UseGuards(AuthGuard, CustomerPermissionGuard)
+  @RequireCustomerPermission(
+    'customer_profile_management.manage_account',
+    CUSTOMER_ACCOUNT_PERMISSION,
+  )
+  getCustomerAccount(@Req() request: AuthedRequest) {
+    return this.customerAccount.getStatus(request.authUser!.id);
+  }
+
+  @Patch('me/account')
+  @UseGuards(AuthGuard, CustomerPermissionGuard)
+  @RequireCustomerPermission(
+    'customer_profile_management.manage_account',
+    CUSTOMER_ACCOUNT_PERMISSION,
+  )
+  updateCustomerAccount(
+    @Req() request: AuthedRequest,
+    @Body() body: CustomerAccountActionDto,
+  ) {
+    return this.customerAccount.setStatus(request.authUser!.id, body.action);
+  }
+
+  @Get('me/terms-acceptances')
+  @UseGuards(AuthGuard, CustomerPermissionGuard)
+  @RequireCustomerPermission(
+    'customer_onboarding.accept_terms',
+    CUSTOMER_ACCOUNT_PERMISSION,
+  )
+  listCustomerTermsAcceptances(@Req() request: AuthedRequest) {
+    return this.customerTerms.listAcceptances(request.authUser!.id);
   }
 }

@@ -89,6 +89,49 @@ describe('CartService', () => {
     expect(rpc).not.toHaveBeenCalled();
   });
 
+  it('rejects adding to a kitchen disabled before cart persistence', async () => {
+    const maybeSingle = jest.fn().mockResolvedValue({
+      data: {
+        id: 'dish-1',
+        kitchen_id: 'kitchen-1',
+        code: 'lemon-rice',
+        name: 'Lemon rice',
+        price: 100,
+        is_available: true,
+        category: { code: 'meals' },
+      },
+      error: null,
+    });
+    const eq2 = jest.fn().mockReturnValue({ maybeSingle });
+    const eq1 = jest.fn().mockReturnValue({ eq: eq2 });
+    const select = jest.fn().mockReturnValue({ eq: eq1 });
+    const rpc = jest.fn().mockResolvedValue({
+      data: null,
+      error: { message: 'kitchen is unavailable' },
+    });
+    const from = jest.fn().mockReturnValue({ select });
+
+    const module: TestingModule = await Test.createTestingModule({
+      providers: [
+        CartService,
+        { provide: SUPABASE_CLIENT, useValue: {} },
+        { provide: SUPABASE_ADMIN_CLIENT, useValue: { from, rpc } },
+      ],
+    }).compile();
+
+    const service = module.get(CartService);
+    await expect(
+      service.addItem('user-1', {
+        kitchenId: 'b0eebc99-9c0b-4ef8-bb6d-6bb9bd380b11',
+        dishCode: 'lemon-rice',
+      }),
+    ).rejects.toThrow('This kitchen is currently unavailable');
+    expect(rpc).toHaveBeenCalledWith(
+      'cart_add_item',
+      expect.objectContaining({ p_kitchen_id: 'kitchen-1' }),
+    );
+  });
+
   it('adds via atomic cart_add_item RPC (kitchen switch + upsert)', async () => {
     const dishMaybe = jest.fn().mockResolvedValue({
       data: {

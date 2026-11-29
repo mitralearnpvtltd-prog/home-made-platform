@@ -1,3 +1,4 @@
+import { describe, expect, it } from "vitest";
 import {
   canRetryPayment,
   isPaymentPaid,
@@ -18,6 +19,8 @@ describe("paymentStatus helpers", () => {
     expect(canRetryPayment("failed")).toBe(true);
     expect(canRetryPayment("paid")).toBe(false);
     expect(canRetryPayment("refunded")).toBe(false);
+    expect(canRetryPayment("pending", "cash_on_delivery")).toBe(false);
+    expect(canRetryPayment("failed", "cash_on_delivery")).toBe(false);
   });
 
   it("never labels failed or refunded as Paid", () => {

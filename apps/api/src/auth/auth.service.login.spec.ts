@@ -1,0 +1,457 @@
+import { Logger, UnauthorizedException } from '@nestjs/common';
+import { AuthService } from './auth.service';
+import { CustomerOnboardingPermissionService } from './customer-onboarding-permission.service';
+
+type LoginOptions = {
+  authError?: { message: string; status?: number } | null;
+  signInError?: Error;
+  roleCode?: 'admin' | 'cook' | 'delivery_partner' | 'customer';
+  otpError?: Error;
+  auditError?: Error;
+  rolloutCodes?: string[];
+  grantedPermissionCodes?: string[];
+  profileMissing?: boolean;
+};
+
+function createLoginMocks(options: LoginOptions = {}) {
+  const profile = {
+    id: 'customer-profile-id',
+    full_name: 'Existing Customer',
+    phone: '+919876543210',
+    email: 'customer@example.com',
+    avatar_url: null,
+  };
+  const session = {
+    access_token: 'access-token',
+    refresh_token: 'refresh-token',
+    expires_in: 3600,
+    expires_at: 1_700_000_000,
+    token_type: 'bearer',
+  };
+  const profileQuery = {
+    select: jest.fn().mockReturnThis(),
+    eq: jest.fn().mockReturnThis(),
+    maybeSingle: jest.fn().mockResolvedValue({
+      data: options.profileMissing ? null : profile,
+      error: null,
+    }),
+    not: jest.fn().mockReturnThis(),
+    limit: jest.fn().mockResolvedValue({
+      data: options.profileMissing ? [] : [profile],
+      error: null,
+    }),
+    upsert: jest.fn().mockReturnThis(),
+    single: jest.fn().mockResolvedValue({ data: profile, error: null }),
+  };
+  const signInWithPassword = options.signInError
+    ? jest.fn().mockRejectedValue(options.signInError)
+    : jest.fn().mockResolvedValue({
+        data: {
+          session: options.authError ? null : session,
+        },
+        error: options.authError ?? null,
+      });
+  const updateUser = jest.fn();
+  const updateUserById = jest.fn();
+  const userRolesQuery = {
+    select: jest.fn().mockReturnThis(),
+    eq: jest.fn().mockResolvedValue({
+      data:
+        options.roleCode && options.roleCode !== 'customer'
+          ? [{ roles: { code: options.roleCode } }]
+          : [],
+      error: null,
+    }),
+  };
+  const customerRoleQuery = {
+    select: jest.fn().mockReturnThis(),
+    eq: jest.fn().mockReturnThis(),
+    maybeSingle: jest
+      .fn()
+      .mockResolvedValue({ data: { id: 'customer-role-id' }, error: null }),
+  };
+  const customerGrantsQuery = {
+    select: jest.fn().mockReturnThis(),
+    eq: jest.fn().mockReturnThis(),
+    in: jest.fn(async (_column: string, codes: string[]) => ({
+      data: (options.grantedPermissionCodes ?? []).filter((code) =>
+        codes.includes(code),
+      ).map((permission_code) => ({ permission_code })),
+      error: null,
+    })),
+  };
+  const admin = {
+    from: jest.fn((table: string) => {
+      if (table === 'user_roles') return userRolesQuery;
+      if (table === 'roles') return customerRoleQuery;
+      if (table === 'admin_role_permissions') return customerGrantsQuery;
+      if (table !== 'profiles') {
+        throw new Error(`Unexpected table: ${table}`);
+      }
+      return profileQuery;
+    }),
+    auth: {
+      admin: { updateUserById },
+      listUsers: jest.fn().mockResolvedValue({
+        data: { users: [] },
+        error: null,
+      }),
+    },
+  };
+  const anon = {
+    auth: {
+      signInWithPassword,
+      updateUser,
+    },
+  };
+  const otpService = {
+    assertResendAllowed: jest.fn().mockResolvedValue(undefined),
+    issueAndSendOtp: jest
+      .fn()
+      .mockResolvedValue({ cooldownSeconds: 60, expiresInSeconds: 300 }),
+    enforceRequestRateLimits: jest.fn(),
+    noteRequestRateLimits: jest.fn(),
+    consumeOtp: options.otpError
+      ? jest.fn().mockRejectedValue(options.otpError)
+      : jest.fn().mockResolvedValue(undefined),
+  };
+  const auditService = {
+    record: options.auditError
+      ? jest.fn().mockRejectedValue(options.auditError)
+      : jest.fn().mockResolvedValue('audit-event-id'),
+  };
+  const config = {
+    url: 'http://localhost',
+    anonKey: 'anon',
+    serviceRoleKey: 'service-role-key',
+    isConfigured: true,
+  };
+  const service = new AuthService(
+    config as never,
+    anon as never,
+    admin as never,
+    otpService as never,
+    auditService as never,
+    new CustomerOnboardingPermissionService(
+      admin as never,
+      {
+        get: jest.fn((key: string) =>
+          key === 'customerPermissionRolloutCodes'
+            ? options.rolloutCodes ?? []
+            : undefined,
+        ),
+      } as never,
+    ),
+    {
+      validateConsent: jest.fn(() => 'customer_terms_v1'),
+      recordAcceptance: jest.fn().mockResolvedValue(undefined),
+    } as never,
+  );
+
+  return {
+    service,
+    anon,
+    admin,
+    otpService,
+    auditService,
+    signInWithPassword,
+    updateUser,
+    updateUserById,
+    customerGrantsQuery,
+    profile,
+    session,
+  };
+}
+
+describe('AuthService.login', () => {
+  const credentials = { phone: '9876543210', otp: '1234' };
+
+  it('does not reset the password when Supabase rejects password sign-in', async () => {
+    const mock = createLoginMocks({
+      authError: { message: 'Invalid login credentials', status: 400 },
+    });
+
+    await expect(mock.service.login(credentials)).rejects.toBeInstanceOf(
+      UnauthorizedException,
+    );
+
+    expect(mock.signInWithPassword).toHaveBeenCalledTimes(1);
+    expect(mock.updateUser).not.toHaveBeenCalled();
+    expect(mock.updateUserById).not.toHaveBeenCalled();
+    expect(mock.otpService.consumeOtp).toHaveBeenCalledWith({
+      phone: credentials.phone,
+      purpose: 'login',
+      otp: credentials.otp,
+    });
+  });
+
+  it('does not change the password after a temporary Supabase error', async () => {
+    const temporaryError = new Error('Temporary Supabase network failure');
+    const mock = createLoginMocks({ signInError: temporaryError });
+
+    await expect(mock.service.login(credentials)).rejects.toBe(temporaryError);
+
+    expect(mock.signInWithPassword).toHaveBeenCalledTimes(1);
+    expect(mock.updateUser).not.toHaveBeenCalled();
+    expect(mock.updateUserById).not.toHaveBeenCalled();
+  });
+
+  it('continues to sign in an existing user after successful OTP verification', async () => {
+    const mock = createLoginMocks();
+
+    const result = await mock.service.login(credentials);
+
+    expect(mock.otpService.consumeOtp).toHaveBeenCalledWith({
+      phone: credentials.phone,
+      purpose: 'login',
+      otp: credentials.otp,
+    });
+    expect(mock.signInWithPassword).toHaveBeenCalledTimes(1);
+    expect(result.profile).toEqual({
+      id: mock.profile.id,
+      fullName: mock.profile.full_name,
+      phone: mock.profile.phone,
+      email: mock.profile.email,
+      avatarUrl: mock.profile.avatar_url,
+    });
+    expect(result.session).toEqual({
+      accessToken: mock.session.access_token,
+      refreshToken: mock.session.refresh_token,
+      expiresIn: mock.session.expires_in,
+      expiresAt: mock.session.expires_at,
+      tokenType: mock.session.token_type,
+    });
+    expect(mock.updateUser).not.toHaveBeenCalled();
+    expect(mock.updateUserById).not.toHaveBeenCalled();
+    expect(mock.auditService.record).not.toHaveBeenCalled();
+  });
+
+  it('requires configured Customer role permissions when login rollout is enabled', async () => {
+    const mock = createLoginMocks({
+      rolloutCodes: [
+        'customer_onboarding.login_logout',
+        'customer_onboarding.verify_mobile_otp',
+      ],
+      grantedPermissionCodes: [
+        'customer_onboarding.login_logout',
+        'customer_onboarding.verify_mobile_otp',
+      ],
+    });
+
+    await expect(mock.service.login(credentials)).resolves.toMatchObject({
+      profile: { id: mock.profile.id },
+    });
+
+    expect(mock.customerGrantsQuery.in).toHaveBeenCalledWith(
+      'permission_code',
+      [
+        'customer_onboarding.login_logout',
+        'customer_onboarding.verify_mobile_otp',
+      ],
+    );
+    expect(mock.signInWithPassword).toHaveBeenCalledTimes(1);
+  });
+
+  it('returns the same response for unknown accounts and Customers lacking enabled login grants', async () => {
+    const rolloutCodes = [
+      'customer_onboarding.login_logout',
+      'customer_onboarding.verify_mobile_otp',
+    ];
+    const unknownAccount = createLoginMocks({
+      rolloutCodes,
+      profileMissing: true,
+    });
+    const customerWithoutGrant = createLoginMocks({ rolloutCodes });
+
+    await expect(
+      unknownAccount.service.sendOtp({
+        phone: credentials.phone,
+        purpose: 'login',
+      }),
+    ).resolves.toEqual(
+      await customerWithoutGrant.service.sendOtp({
+        phone: credentials.phone,
+        purpose: 'login',
+      }),
+    );
+    expect(unknownAccount.otpService.issueAndSendOtp).not.toHaveBeenCalled();
+    expect(customerWithoutGrant.otpService.issueAndSendOtp).not.toHaveBeenCalled();
+  });
+
+  it('issues login-purpose OTP only after the enabled Customer role grants pass', async () => {
+    const mock = createLoginMocks({
+      rolloutCodes: [
+        'customer_onboarding.login_logout',
+        'customer_onboarding.verify_mobile_otp',
+      ],
+      grantedPermissionCodes: [
+        'customer_onboarding.login_logout',
+        'customer_onboarding.verify_mobile_otp',
+      ],
+    });
+
+    await expect(
+      mock.service.sendOtp({
+        phone: credentials.phone,
+        purpose: 'login',
+      }),
+    ).resolves.toEqual({
+      ok: true,
+      cooldownSeconds: 60,
+      expiresInSeconds: 300,
+    });
+    expect(mock.otpService.issueAndSendOtp).toHaveBeenCalledWith({
+      phone: credentials.phone,
+      purpose: 'login',
+      requestIp: undefined,
+    });
+  });
+
+  it('rejects a Customer without configured login grants using a generic OTP error', async () => {
+    const mock = createLoginMocks({
+      rolloutCodes: [
+        'customer_onboarding.login_logout',
+        'customer_onboarding.verify_mobile_otp',
+      ],
+    });
+
+    await expect(mock.service.login(credentials)).rejects.toMatchObject({
+      constructor: UnauthorizedException,
+      response: {
+        message: "That OTP isn't correct. Check the code and try again.",
+      },
+    });
+    expect(mock.signInWithPassword).not.toHaveBeenCalled();
+  });
+
+  it.each(['admin', 'cook', 'delivery_partner'] as const)(
+    'preserves %s login when Customer onboarding permissions are rolled out',
+    async (roleCode) => {
+      const mock = createLoginMocks({
+        roleCode,
+        rolloutCodes: [
+          'customer_onboarding.login_logout',
+          'customer_onboarding.verify_mobile_otp',
+        ],
+      });
+
+      await expect(mock.service.login(credentials)).resolves.toMatchObject({
+        profile: { id: mock.profile.id },
+      });
+      expect(mock.customerGrantsQuery.in).not.toHaveBeenCalled();
+      expect(mock.signInWithPassword).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it('records a successful login only after the account has a verified Admin Console role', async () => {
+    const mock = createLoginMocks({ roleCode: 'admin' });
+
+    await expect(mock.service.login(credentials)).resolves.toMatchObject({
+      profile: { id: mock.profile.id },
+    });
+
+    expect(mock.auditService.record).toHaveBeenCalledWith(
+      expect.objectContaining({
+        actorProfileId: mock.profile.id,
+        actorRoleCode: 'admin',
+        actionCode: 'auth.login.succeeded',
+        activityKind: 'login',
+        category: 'login_security',
+        status: 'success',
+      }),
+    );
+    expect(JSON.stringify(mock.auditService.record.mock.calls)).not.toContain(
+      credentials.otp,
+    );
+    expect(JSON.stringify(mock.auditService.record.mock.calls)).not.toContain(
+      credentials.phone,
+    );
+  });
+
+  it('records a known Admin Console login failure without logging credentials', async () => {
+    const mock = createLoginMocks({
+      roleCode: 'delivery_partner',
+      authError: { message: 'invalid credentials', status: 400 },
+    });
+
+    await expect(mock.service.login(credentials)).rejects.toBeInstanceOf(
+      UnauthorizedException,
+    );
+
+    expect(mock.auditService.record).toHaveBeenCalledWith(
+      expect.objectContaining({
+        actorProfileId: mock.profile.id,
+        actorRoleCode: 'delivery_partner',
+        actionCode: 'auth.login.failed',
+        status: 'failed',
+        resultCode: 'authentication_rejected',
+      }),
+    );
+    expect(JSON.stringify(mock.auditService.record.mock.calls)).not.toContain(
+      credentials.otp,
+    );
+    expect(JSON.stringify(mock.auditService.record.mock.calls)).not.toContain(
+      credentials.phone,
+    );
+  });
+
+  it('records rejected OTP challenges without attributing or logging credentials', async () => {
+    const otpError = new UnauthorizedException(
+      "That OTP isn't correct. Check the code and try again.",
+    );
+    const mock = createLoginMocks({ otpError });
+
+    await expect(mock.service.login(credentials)).rejects.toBe(otpError);
+
+    expect(mock.auditService.record).toHaveBeenCalledWith(
+      expect.objectContaining({
+        actorProfileId: null,
+        actorRoleCode: 'system',
+        actionCode: 'auth.login.otp_rejected',
+        activityKind: 'security',
+        category: 'login_security',
+        status: 'failed',
+        resultCode: 'otp_rejected',
+        metadata: { failure_category: 'otp_rejected' },
+      }),
+    );
+    const auditPayload = JSON.stringify(mock.auditService.record.mock.calls);
+    expect(auditPayload).not.toContain(credentials.phone);
+    expect(auditPayload).not.toContain(credentials.otp);
+    expect(mock.signInWithPassword).not.toHaveBeenCalled();
+  });
+
+  it('keeps OTP rejection behavior safe when audit persistence fails', async () => {
+    const otpError = new UnauthorizedException(
+      "That OTP isn't correct. Check the code and try again.",
+    );
+    const loggerError = jest
+      .spyOn(Logger.prototype, 'error')
+      .mockImplementation(() => undefined);
+    const mock = createLoginMocks({
+      otpError,
+      auditError: new Error(
+        `database error phone=${credentials.phone} otp=${credentials.otp}`,
+      ),
+    });
+
+    try {
+      await expect(mock.service.login(credentials)).rejects.toBe(otpError);
+
+      expect(loggerError).toHaveBeenCalledWith(
+        expect.stringContaining(
+          'Anonymous OTP challenge audit event failed code=audit_failure',
+        ),
+      );
+      expect(JSON.stringify(loggerError.mock.calls)).not.toContain(
+        credentials.phone,
+      );
+      expect(JSON.stringify(loggerError.mock.calls)).not.toContain(
+        credentials.otp,
+      );
+      expect(mock.signInWithPassword).not.toHaveBeenCalled();
+    } finally {
+      loggerError.mockRestore();
+    }
+  });
+});

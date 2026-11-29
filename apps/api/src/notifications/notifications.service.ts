@@ -9,7 +9,10 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { SUPABASE_ADMIN_CLIENT } from '../supabase/supabase.constants';
 import type { CreateNotificationDto } from './dto/create-notification.dto';
 import type { UpdateNotificationPreferencesDto } from './dto/update-notification-preferences.dto';
-import type { NotificationPreferences } from './notifications.constants';
+import type {
+  AdminNotificationCategory,
+  NotificationPreferences,
+} from './notifications.constants';
 import type {
   NotificationDto,
   NotificationPreferencesDto,
@@ -36,6 +39,7 @@ export class NotificationsService {
       .select(NOTIFICATION_SELECT)
       .eq('user_id', userId)
       .is('dismissed_at', null)
+      .is('archived_at', null)
       .order('created_at', { ascending: false })
       .limit(100);
 
@@ -55,7 +59,8 @@ export class NotificationsService {
       .select('id', { count: 'exact', head: true })
       .eq('user_id', userId)
       .eq('is_read', false)
-      .is('dismissed_at', null);
+      .is('dismissed_at', null)
+      .is('archived_at', null);
 
     if (error) {
       this.throwReadError(error.message, 'Unable to load unread count');
@@ -74,6 +79,7 @@ export class NotificationsService {
       .update({ is_read: true, read_at: new Date().toISOString() })
       .eq('id', notificationId)
       .eq('user_id', userId)
+      .is('archived_at', null)
       .select(NOTIFICATION_SELECT)
       .maybeSingle();
 
@@ -95,6 +101,7 @@ export class NotificationsService {
       .eq('user_id', userId)
       .eq('is_read', false)
       .is('dismissed_at', null)
+      .is('archived_at', null)
       .select('id');
 
     if (error) {
@@ -115,6 +122,7 @@ export class NotificationsService {
       .eq('id', notificationId)
       .eq('user_id', userId)
       .is('dismissed_at', null)
+      .is('archived_at', null)
       .select('id')
       .maybeSingle();
 
@@ -199,6 +207,10 @@ export class NotificationsService {
     const values = {
       user_id: userId,
       category: notification.category,
+      admin_category:
+        notification.adminCategory ??
+        this.defaultAdminCategory(notification.category, eventKey),
+      priority: notification.priority ?? 'normal',
       title: notification.title,
       body: notification.body,
       icon_type: notification.iconType ?? null,
@@ -334,6 +346,23 @@ export class NotificationsService {
       dismissedAt: row.dismissed_at,
       createdAt: row.created_at,
     };
+  }
+
+  private defaultAdminCategory(
+    category: CreateNotificationDto['category'],
+    sourceEventKey?: string,
+  ): AdminNotificationCategory | null {
+    if (sourceEventKey?.startsWith('payment_confirmed:')) return 'payment';
+    switch (category) {
+      case 'order_updates':
+        return 'orders';
+      case 'nearby_home_cooks':
+        return 'home_chefs';
+      case 'general_updates':
+        return 'system_updates';
+      case 'offers_promotions':
+        return null;
+    }
   }
 
   private toPreferencesDto(

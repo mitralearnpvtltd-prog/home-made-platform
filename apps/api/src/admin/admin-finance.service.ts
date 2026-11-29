@@ -61,7 +61,7 @@ const LIST_SELECT = `
   cashfree_cf_order_id,
   cashfree_payment_id,
   kitchens ( name ),
-  profiles ( id, full_name, email, phone )
+  profiles:profiles!orders_user_id_profiles_restrict_fkey ( id, full_name, email, phone )
 `;
 
 const UUID_RE =

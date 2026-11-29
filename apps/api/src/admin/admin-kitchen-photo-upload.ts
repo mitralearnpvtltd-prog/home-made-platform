@@ -1,8 +1,10 @@
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { BadRequestException } from '@nestjs/common';
 import {
   KITCHEN_PHOTO_ALLOWED_MIME,
   KITCHEN_PHOTO_MAX_BYTES,
   KITCHEN_PHOTO_MIME_TO_EXT,
+  KITCHEN_PHOTO_UPLOAD_TOKEN_PATTERN,
   type KitchenPhotoMime,
 } from './admin-kitchen-photos.constants';
 
@@ -85,6 +87,47 @@ export function assertValidKitchenPhotoUpload(
     buffer,
     size: buffer.length,
   };
+}
+
+/** Generates an opaque server-controlled upload token. */
+export function generateKitchenPhotoUploadToken(): string {
+  return randomBytes(32).toString('base64url');
+}
+
+export function isValidKitchenPhotoUploadToken(
+  value: unknown,
+): value is string {
+  return (
+    typeof value === 'string' && KITCHEN_PHOTO_UPLOAD_TOKEN_PATTERN.test(value)
+  );
+}
+
+/** Hashes an opaque upload token for durable storage/lookup (raw token never stored). */
+export function hashKitchenPhotoUploadToken(token: string): string {
+  return createHash('sha256').update(token).digest('hex');
+}
+
+export function normalizeKitchenPhotoUploadToken(value: unknown): string {
+  if (!isValidKitchenPhotoUploadToken(value)) {
+    throw new BadRequestException('Invalid upload token.');
+  }
+  return value;
+}
+
+/**
+ * Deterministic claim identifier for atomic create/consume operations.
+ * Derived from token hash + admin id so lost-response retries reuse the same
+ * claim and cannot create/consume a different upload claim.
+ */
+export function createKitchenPhotoUploadClaimId(
+  tokenHash: string,
+  adminId: string,
+): string {
+  const hex = createHash('sha256')
+    .update(`kitchen-photo-claim:${tokenHash}:${adminId}`)
+    .digest('hex')
+    .slice(0, 32);
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
 }
 
 /** Frontend contract helper — create must wait until upload finishes. */

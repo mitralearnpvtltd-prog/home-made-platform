@@ -61,7 +61,7 @@ describe('DishesService', () => {
   it('lists only available dishes for the kitchen, ordered by sort_order', async () => {
     const kitchenId = 'b0eebc99-9c0b-4ef8-bb6d-6bb9bd380b11';
     const kitchenChain = createChain({
-      data: { id: kitchenId },
+      data: { id: kitchenId, is_active: true },
       error: null,
     });
     const dishesChain = createChain({
@@ -78,6 +78,10 @@ describe('DishesService', () => {
           is_available: true,
           allergens: [{ label: 'Mustard' }, { label: 'Peanuts' }],
           category: { code: 'meals' },
+          images: [
+            { url: 'https://cdn.example/lemon-rice.jpg', image_kind: 'gallery', sort_order: 0 },
+          ],
+          tags: [{ label: 'Veg', sort_order: 0 }],
         },
         {
           id: '2',
@@ -91,6 +95,8 @@ describe('DishesService', () => {
           is_available: true,
           allergens: [],
           category: { code: 'meals' },
+          images: [],
+          tags: [{ label: 'Non-Veg', sort_order: 0 }],
         },
       ],
       error: null,
@@ -109,6 +115,9 @@ describe('DishesService', () => {
     expect(dishesChain.select).toHaveBeenCalledWith(
       expect.stringContaining('allergens:dish_allergens'),
     );
+    expect(dishesChain.select).toHaveBeenCalledWith(
+      expect.stringContaining('images:dish_images'),
+    );
     expect(rows).toHaveLength(2);
     expect(rows[0]).toMatchObject({
       code: 'lemon-rice',
@@ -117,11 +126,15 @@ describe('DishesService', () => {
       categoryCode: 'meals',
       isAvailable: true,
       price: 100,
+      photoUrl: 'https://cdn.example/lemon-rice.jpg',
+      isVegetarian: true,
     });
     expect(rows[1]).toMatchObject({
       code: 'veg-lunch',
       spiceLevel: null,
       allergens: [],
+      photoUrl: null,
+      isVegetarian: false,
     });
   });
 
@@ -132,6 +145,19 @@ describe('DishesService', () => {
 
     await expect(
       service.listByKitchen('b0eebc99-9c0b-4ef8-bb6d-6bb9bd380b99'),
+    ).rejects.toBeInstanceOf(NotFoundException);
+  });
+
+  it('returns 404 for inactive/archived kitchens', async () => {
+    const kitchenChain = createChain({
+      data: { id: 'b0eebc99-9c0b-4ef8-bb6d-6bb9bd380b11', is_active: false },
+      error: null,
+    });
+    const from = jest.fn().mockReturnValue(kitchenChain);
+    const service = await createService({ from });
+
+    await expect(
+      service.listByKitchen('b0eebc99-9c0b-4ef8-bb6d-6bb9bd380b11'),
     ).rejects.toBeInstanceOf(NotFoundException);
   });
 

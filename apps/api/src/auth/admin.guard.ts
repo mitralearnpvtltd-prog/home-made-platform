@@ -12,13 +12,15 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { SUPABASE_ADMIN_CLIENT } from '../supabase/supabase.constants';
 import type { AuthedRequest } from './auth.guard';
 
+const ADMIN_CONSOLE_ROLE_CODES = ['admin', 'cook', 'delivery_partner'];
+
 function shortId(id: string): string {
   return id.length <= 8 ? id : `${id.slice(0, 8)}…`;
 }
 
 /**
- * Requires AuthGuard first. Allows only profiles with the seeded `admin` role.
- * Never grants admin privileges — only reads existing user_roles assignments.
+ * Requires AuthGuard first. Allows only roles assigned Admin-console permissions.
+ * Route-level authorization remains enforced by AdminPermissionGuard.
  */
 @Injectable()
 export class AdminGuard implements CanActivate {
@@ -43,11 +45,10 @@ export class AdminGuard implements CanActivate {
       throw new ForbiddenException('Admin access is unavailable.');
     }
 
-    const { data: role, error: roleError } = await this.adminClient
+    const { data: roleRows, error: roleError } = await this.adminClient
       .from('roles')
-      .select('id')
-      .eq('code', 'admin')
-      .maybeSingle();
+      .select('id, code')
+      .in('code', ADMIN_CONSOLE_ROLE_CODES);
 
     if (roleError) {
       this.logger.error(
@@ -58,19 +59,27 @@ export class AdminGuard implements CanActivate {
       );
     }
 
-    if (!role?.id) {
-      this.logger.warn(
-        `Admin role code missing in roles table userId=${shortId(userId)}`,
-      );
-      throw new ForbiddenException('Administrator access required.');
+    const roles = Array.isArray(roleRows)
+      ? roleRows.filter(
+          (role): role is { id: string; code: string } =>
+            typeof role?.id === 'string' &&
+            typeof role?.code === 'string' &&
+            ADMIN_CONSOLE_ROLE_CODES.includes(role.code),
+        )
+      : [];
+    if (roles.length === 0) {
+      this.logger.warn('Admin-console roles are missing from the role catalogue.');
+      throw new ForbiddenException('Admin-console access required.');
     }
 
-    const { data: assignment, error: assignError } = await this.adminClient
+    const { data: assignments, error: assignError } = await this.adminClient
       .from('user_roles')
-      .select('profile_id')
+      .select('role_id')
       .eq('profile_id', userId)
-      .eq('role_id', role.id)
-      .maybeSingle();
+      .in(
+        'role_id',
+        roles.map((role) => role.id),
+      );
 
     if (assignError) {
       this.logger.error(
@@ -81,16 +90,31 @@ export class AdminGuard implements CanActivate {
       );
     }
 
-    if (!assignment) {
+    const assignedRoleIds = new Set<string>();
+    if (Array.isArray(assignments)) {
+      for (const assignment of assignments) {
+        const row: unknown = assignment;
+        if (
+          typeof row === 'object' &&
+          row !== null &&
+          'role_id' in row &&
+          typeof row.role_id === 'string'
+        ) {
+          assignedRoleIds.add(row.role_id);
+        }
+      }
+    }
+    const userRoles = roles.filter((role) => assignedRoleIds.has(role.id));
+
+    if (userRoles.length === 0) {
       this.logger.warn(
-        `Admin role check denied (no assignment) userId=${shortId(userId)}`,
+        `Admin-console role check denied (no eligible assignment) userId=${shortId(userId)}`,
       );
-      throw new ForbiddenException('Administrator access required.');
+      throw new ForbiddenException('Admin-console access required.');
     }
 
-    this.logger.log(
-      `Admin role check passed userId=${shortId(userId)}`,
-    );
+    request.adminRoleAssignments = userRoles;
+    this.logger.log(`Admin-console role check passed userId=${shortId(userId)}`);
     return true;
   }
 }

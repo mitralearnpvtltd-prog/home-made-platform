@@ -1,5 +1,6 @@
 import {
   IsDateString,
+  IsIn,
   IsOptional,
   IsString,
   IsUUID,
@@ -80,4 +81,12 @@ export class CreateOrderDto {
   @IsOptional()
   @IsUUID('4')
   kitchenId?: string;
+
+  /**
+   * Explicit checkout payment method. Defaults to online Cashfree flow for
+   * backward compatibility when omitted.
+   */
+  @IsOptional()
+  @IsIn(['cash_on_delivery', 'cashfree'])
+  paymentMethod?: 'cash_on_delivery' | 'cashfree';
 }

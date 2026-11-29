@@ -1,6 +1,7 @@
-import {
+﻿import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   Inject,
   Injectable,
   Logger,
@@ -16,14 +17,22 @@ import {
 } from '../auth/auth.utils';
 import {
   assertValidKitchenPhotoUpload,
+  createKitchenPhotoUploadClaimId,
+  generateKitchenPhotoUploadToken,
+  hashKitchenPhotoUploadToken,
+  normalizeKitchenPhotoUploadToken,
   type KitchenPhotoUploadFile,
 } from './admin-kitchen-photo-upload';
 import {
+  KITCHEN_PHOTO_UPLOAD_CLAIM_LEASE_SECONDS,
+  KITCHEN_PHOTO_UPLOAD_CLEANUP_BATCH_SIZE,
+  KITCHEN_PHOTO_UPLOAD_TTL_MS,
   KITCHEN_PHOTOS_BUCKET,
   KITCHEN_PHOTO_UPLOAD_PREFIX,
 } from './admin-kitchen-photos.constants';
 import type { CreateAdminDeliveryPartnerDto } from './dto/create-admin-delivery-partner.dto';
 import type { CreateAdminKitchenDto } from './dto/create-admin-kitchen.dto';
+import type { UpdateAdminKitchenDto } from './dto/update-admin-kitchen.dto';
 import type { ListAdminCustomersQueryDto } from './dto/list-admin-customers.query.dto';
 import type { ListAdminDeliveryPartnersQueryDto } from './dto/list-admin-delivery-partners.query.dto';
 import type { ListAdminKitchensQueryDto } from './dto/list-admin-kitchens.query.dto';
@@ -49,7 +58,9 @@ import type {
   AdminKitchenListItemDto,
   AdminKitchenListQuery,
   AdminKitchenListResponseDto,
+  AdminKitchenPhotoCleanupRetryResultDto,
   AdminKitchenPhotoUploadResultDto,
+  DeleteAdminKitchenResultDto,
 } from './admin-kitchens.types';
 import type {
   AdminOrderCustomerDto,
@@ -95,10 +106,14 @@ type AdminOrderItemRow = {
 };
 
 type AdminOrderPaymentRefs = {
+  payment_method?: string | null;
   cashfree_order_id?: string | null;
   cashfree_cf_order_id?: string | null;
   cashfree_payment_id?: string | null;
   payment_verified_at?: string | null;
+  payment_collected_at?: string | null;
+  payment_collected_by?: string | null;
+  payment_collection_source?: 'rider' | 'admin' | string | null;
 };
 
 type AdminOrderListRow = AdminOrderPaymentRefs & {
@@ -161,15 +176,23 @@ type AdminKitchenCookJoin = {
   is_verified: boolean;
   is_vegetarian: boolean | null;
   rating: number | string | null;
+  admin_rating?: number | string | null;
   review_count: number | string;
   from_price: number | string | null;
   photo_url: string | null;
+  blurb?: string | null;
 };
 
 type AdminKitchenQueryRow = {
   id: string;
   name: string;
+  tagline?: string | null;
   created_at: string;
+  food_categories?: string[] | null;
+  availability_start?: string | null;
+  availability_end?: string | null;
+  is_active?: boolean | null;
+  archived_at?: string | null;
   cook: AdminKitchenCookJoin | AdminKitchenCookJoin[] | null;
 };
 
@@ -209,7 +232,7 @@ type AdminCustomerProfileRow = {
   created_at: string;
 };
 
-/** user_roles row with embedded profile (FK: user_roles.profile_id → profiles.id). */
+/** user_roles row with embedded profile (FK: user_roles.profile_id â†’ profiles.id). */
 type AdminCustomerRoleJoinRow = {
   profile_id: string;
   profiles?: AdminCustomerProfileRow | AdminCustomerProfileRow[] | null;
@@ -323,7 +346,6 @@ export class AdminService {
     void accessToken;
 
     return {
-      role: 'admin' as const,
       profile: {
         id: profile.id as string,
         fullName: (profile.full_name as string | null) ?? null,
@@ -484,7 +506,7 @@ export class AdminService {
           'Count of profiles with the customer role. Admins and unassigned profiles are excluded.',
         revenue: 'Sum of order.total where payment_status is paid.',
         confirmedStatus:
-          'orders.status = confirmed means payment confirmed — not that a chef accepted the order.',
+          'orders.status = confirmed means payment confirmed â€” not that a chef accepted the order.',
         activeDeliveryPartners:
           'Count of delivery_partners with status = active (account status). Not online/available presence.',
         unassignedOrders:
@@ -516,10 +538,12 @@ export class AdminService {
 
   /**
    * Upload a cook photo to the existing public kitchen-photos bucket.
-   * AuthGuard + AdminGuard required. Service-role only — never exposed to clients.
+   * AuthGuard + AdminGuard required. Service-role only â€” never exposed to clients.
+   * Persists durable ownership state (token hash only) in the database.
    */
   async uploadKitchenPhoto(
     file: KitchenPhotoUploadFile | undefined,
+    adminId: string,
   ): Promise<AdminKitchenPhotoUploadResultDto> {
     const client = this.requireAdmin();
     const validated = assertValidKitchenPhotoUpload(file);
@@ -542,31 +566,119 @@ export class AdminService {
       );
     }
 
-    const { data: publicData } = client.storage
-      .from(KITCHEN_PHOTOS_BUCKET)
-      .getPublicUrl(storagePath);
+    let cleanupRegisteredObjectOnFailure = true;
+    try {
+      const { data: publicData } = client.storage
+        .from(KITCHEN_PHOTOS_BUCKET)
+        .getPublicUrl(storagePath);
 
-    const photoUrl = publicData?.publicUrl?.trim() ?? '';
-    if (!photoUrl.startsWith('https://') && !photoUrl.startsWith('http://localhost')) {
-      await this.tryRemoveAdminUploadedKitchenPhotoByPath(client, storagePath);
-      throw new ServiceUnavailableException(
-        'Upload succeeded but a usable public photo URL could not be built.',
+      const photoUrl = publicData?.publicUrl?.trim() ?? '';
+      if (
+        !photoUrl.startsWith('https://') &&
+        !photoUrl.startsWith('http://localhost')
+      ) {
+        throw new ServiceUnavailableException(
+          'Upload succeeded but a usable public photo URL could not be built.',
+        );
+      }
+
+      const uploadToken = generateKitchenPhotoUploadToken();
+      const tokenHash = hashKitchenPhotoUploadToken(uploadToken);
+      const expiresAtMs = Date.now() + KITCHEN_PHOTO_UPLOAD_TTL_MS;
+      const expiresAtIso = new Date(expiresAtMs).toISOString();
+
+      const { error: registerError } = await client.rpc(
+        'admin_register_kitchen_photo_upload',
+        {
+          p_token_hash: tokenHash,
+          p_admin_id: adminId,
+          p_bucket: KITCHEN_PHOTOS_BUCKET,
+          p_storage_path: storagePath,
+          p_photo_url: photoUrl,
+          p_expires_at: expiresAtIso,
+        },
       );
-    }
 
-    return {
-      photoUrl,
-      storagePath,
-      bucket: KITCHEN_PHOTOS_BUCKET,
-    };
+      if (registerError) {
+        this.logger.error(
+          `Admin kitchen photo upload registration failed: ${registerError.message}`,
+        );
+        throw new ServiceUnavailableException(
+          'Unable to register kitchen photo upload. Please try again.',
+        );
+      }
+
+      cleanupRegisteredObjectOnFailure = false;
+      return {
+        photoUrl,
+        storagePath,
+        bucket: KITCHEN_PHOTOS_BUCKET,
+        uploadToken,
+        expiresAt: expiresAtIso,
+      };
+    } finally {
+      if (cleanupRegisteredObjectOnFailure) {
+        await this.tryRemoveStorageObject(client, KITCHEN_PHOTOS_BUCKET, storagePath);
+      }
+    }
   }
 
   /**
-   * Create a catalogue home chef via atomic RPC admin_create_home_chef.
-   * Forces is_verified=false and account_id=null. No inventing ratings/dishes.
+   * Clean up a temporary admin upload. Only the owning admin session may delete it.
+   * Records durable cleanup intent before deleting the Storage object.
+   * Retries are idempotent; objects are marked cleaned only after confirmed deletion/absence.
+   */
+  async cleanupKitchenPhoto(
+    uploadToken: unknown,
+    adminId: string,
+  ): Promise<{ cleaned: boolean; retryable?: boolean }> {
+    const client = this.requireAdmin();
+    const normalizedToken = normalizeKitchenPhotoUploadToken(uploadToken);
+    const tokenHash = hashKitchenPhotoUploadToken(normalizedToken);
+
+    const request = await this.requestKitchenPhotoUploadCleanupIntent(
+      client,
+      tokenHash,
+      adminId,
+    );
+
+    if (request.alreadyCleaned) {
+      return { cleaned: true };
+    }
+
+    const deletion = await this.deleteServerRecordedStorageObject(
+      client,
+      request.bucket,
+      request.storagePath,
+    );
+
+    if (deletion.cleaned) {
+      await this.markKitchenPhotoUploadCleanupResult(
+        client,
+        tokenHash,
+        adminId,
+        true,
+      );
+      return { cleaned: true };
+    }
+
+    await this.markKitchenPhotoUploadCleanupResult(
+      client,
+      tokenHash,
+      adminId,
+      false,
+      deletion.retryableError,
+    );
+    return { cleaned: false, retryable: true };
+  }
+
+  /**
+   * Create a catalogue home chef (cook + kitchen). Optionally consumes a
+   * server-issued photo upload token through the atomic claim/create RPC.
    */
   async createKitchen(
-    body: CreateAdminKitchenDto,
+    body: CreateAdminKitchenDto & { photoUrl?: unknown },
+    adminId?: string,
   ): Promise<AdminKitchenListItemDto> {
     const client = this.requireAdmin();
     const kitchenName = body.kitchenName.trim();
@@ -575,41 +687,606 @@ export class AdminService {
       throw new BadRequestException('Kitchen name and chef name are required.');
     }
 
-    const photoUrl = body.photoUrl?.trim() || null;
+    if (
+      body.photoUrl !== undefined &&
+      body.photoUrl !== null &&
+      String(body.photoUrl).trim() !== ''
+    ) {
+      throw new BadRequestException(
+        'Client-supplied photo URLs are not allowed.',
+      );
+    }
 
-    const { data, error } = await client.rpc('admin_create_home_chef', {
-      p_kitchen_name: kitchenName,
-      p_chef_name: chefName,
-      p_tagline: body.tagline?.trim() || null,
-      p_blurb: body.blurb?.trim() || null,
-      p_offer_label: body.offerLabel?.trim() || null,
-      p_offer_type: body.offerType ?? null,
-      p_from_price:
-        body.fromPrice === undefined || body.fromPrice === null
-          ? null
-          : body.fromPrice,
-      p_photo_url: photoUrl,
-      p_is_vegetarian:
-        body.isVegetarian === undefined ? null : body.isVegetarian,
+    const description =
+      (typeof body.description === 'string' && body.description.trim()
+        ? body.description.trim()
+        : typeof body.blurb === 'string' && body.blurb.trim()
+          ? body.blurb.trim()
+          : null);
+    const foodCategories = Array.isArray(body.foodCategories)
+      ? body.foodCategories.map((c) => String(c).trim()).filter(Boolean)
+      : [];
+    const availabilityStart =
+      typeof body.availabilityStart === 'string' && body.availabilityStart.trim()
+        ? body.availabilityStart.trim()
+        : null;
+    const availabilityEnd =
+      typeof body.availabilityEnd === 'string' && body.availabilityEnd.trim()
+        ? body.availabilityEnd.trim()
+        : null;
+    if ((availabilityStart == null) !== (availabilityEnd == null)) {
+      throw new BadRequestException(
+        'Availability start and end time must both be provided.',
+      );
+    }
+
+    const uploadToken =
+      typeof body.photoUploadToken === 'string' ? body.photoUploadToken.trim() : '';
+    const meals = Array.isArray(body.meals) ? body.meals : [];
+
+    if (meals.length > 0 && !adminId) {
+      throw new BadRequestException('Upload ownership cannot be verified.');
+    }
+
+    const mealPayloads = meals.map((meal, index) => {
+      const mealName = String(meal?.name ?? '').trim();
+      const mealDescription =
+        typeof meal?.description === 'string' && meal.description.trim()
+          ? meal.description.trim()
+          : null;
+      const price = Number(meal?.price);
+      const categoryCode =
+        typeof meal?.categoryCode === 'string'
+          ? meal.categoryCode.trim().toLowerCase()
+          : '';
+      const isVegetarian = meal?.isVegetarian;
+      const mealPhotoToken =
+        typeof meal?.photoUploadToken === 'string'
+          ? meal.photoUploadToken.trim()
+          : '';
+
+      if (!mealName) {
+        throw new BadRequestException(`Meal ${index + 1}: name is required.`);
+      }
+      if (!Number.isFinite(price) || price <= 0) {
+        throw new BadRequestException(
+          `Meal ${index + 1}: price must be greater than zero.`,
+        );
+      }
+      if (!['meals', 'breakfast', 'snacks'].includes(categoryCode)) {
+        throw new BadRequestException(
+          `Meal ${index + 1}: food category is required.`,
+        );
+      }
+      if (typeof isVegetarian !== 'boolean') {
+        throw new BadRequestException(
+          `Meal ${index + 1}: vegetarian selection is required.`,
+        );
+      }
+      if (
+        meal?.photoUrl !== undefined &&
+        meal?.photoUrl !== null &&
+        String(meal.photoUrl).trim() !== ''
+      ) {
+        throw new BadRequestException(
+          `Meal ${index + 1}: client-supplied photo URLs are not allowed.`,
+        );
+      }
+
+      let photoTokenHash: string | null = null;
+      let photoClaimId: string | null = null;
+      if (mealPhotoToken) {
+        const normalizedMealToken = normalizeKitchenPhotoUploadToken(mealPhotoToken);
+        photoTokenHash = hashKitchenPhotoUploadToken(normalizedMealToken);
+        photoClaimId = createKitchenPhotoUploadClaimId(photoTokenHash, adminId!);
+      }
+
+      return {
+        name: mealName,
+        description: mealDescription,
+        price,
+        categoryCode,
+        isVegetarian,
+        photoTokenHash,
+        photoClaimId,
+      };
     });
 
-    if (error) {
-      await this.tryRemoveAdminUploadedKitchenPhoto(client, photoUrl);
-      this.mapCreateHomeChefError(error.message);
+    if (!uploadToken) {
+      if (mealPayloads.length === 0) {
+        const rpcArgs = {
+          p_kitchen_name: kitchenName,
+          p_chef_name: chefName,
+          p_tagline: body.tagline?.trim() || null,
+          p_blurb: description,
+          p_offer_label: body.offerLabel?.trim() || null,
+          p_offer_type: body.offerType ?? null,
+          p_from_price:
+            body.fromPrice === undefined || body.fromPrice === null
+              ? null
+              : body.fromPrice,
+          p_photo_url: null,
+          p_is_vegetarian:
+            body.isVegetarian === undefined ? null : body.isVegetarian,
+          p_food_categories: foodCategories.length > 0 ? foodCategories : null,
+          p_availability_start: availabilityStart,
+          p_availability_end: availabilityEnd,
+        };
+        let { data, error } = await client.rpc('admin_create_home_chef', rpcArgs);
+        if (error && this.isMissingKitchenWorkflowRpcArgError(error.message)) {
+          const legacy = await client.rpc('admin_create_home_chef', {
+            p_kitchen_name: kitchenName,
+            p_chef_name: chefName,
+            p_tagline: body.tagline?.trim() || null,
+            p_blurb: description,
+            p_offer_label: body.offerLabel?.trim() || null,
+            p_offer_type: body.offerType ?? null,
+            p_from_price:
+              body.fromPrice === undefined || body.fromPrice === null
+                ? null
+                : body.fromPrice,
+            p_photo_url: null,
+            p_is_vegetarian:
+              body.isVegetarian === undefined ? null : body.isVegetarian,
+          });
+          data = legacy.data;
+          error = legacy.error;
+        }
+        if (error) this.mapCreateHomeChefError(error.message);
+        if (!data || typeof data !== 'object') {
+          throw new ServiceUnavailableException('Unable to create home chef.');
+        }
+        return this.mapCreatedKitchenRow(
+          data as Record<string, unknown>,
+          kitchenName,
+          chefName,
+        );
+      }
+
+      const hasMealPhotoClaims = mealPayloads.some((m) => m.photoTokenHash);
+      if (hasMealPhotoClaims) {
+        let rpcResult: unknown;
+        let rpcError: { message: string } | null = null;
+        try {
+          const { data, error } = await client.rpc(
+            'admin_create_home_chef_with_meal_photo_claims',
+            {
+              p_admin_id: adminId,
+              p_kitchen_name: kitchenName,
+              p_chef_name: chefName,
+              p_tagline: body.tagline?.trim() || null,
+              p_blurb: description,
+              p_offer_label: body.offerLabel?.trim() || null,
+              p_offer_type: body.offerType ?? null,
+              p_from_price:
+                body.fromPrice === undefined || body.fromPrice === null
+                  ? null
+                  : body.fromPrice,
+              p_is_vegetarian:
+                body.isVegetarian === undefined ? null : body.isVegetarian,
+              p_food_categories: foodCategories.length > 0 ? foodCategories : null,
+              p_availability_start: availabilityStart,
+              p_availability_end: availabilityEnd,
+              p_meals: mealPayloads,
+            },
+          );
+          rpcResult = data;
+          rpcError = error ? { message: error.message } : null;
+        } catch (err) {
+          await this.cleanupMealPhotoClaimsAfterFailure(client, mealPayloads, adminId!);
+          throw err;
+        }
+        if (rpcError) {
+          await this.cleanupMealPhotoClaimsAfterFailure(client, mealPayloads, adminId!);
+          this.mapAtomicCreateWithPhotoError(rpcError.message);
+        }
+        if (!rpcResult || typeof rpcResult !== 'object') {
+          await this.cleanupMealPhotoClaimsAfterFailure(client, mealPayloads, adminId!);
+          throw new ServiceUnavailableException('Unable to create home chef.');
+        }
+        return this.mapCreatedKitchenRow(
+          rpcResult as Record<string, unknown>,
+          kitchenName,
+          chefName,
+        );
+      }
+
+      const { data, error } = await client.rpc('admin_create_home_chef_with_meals', {
+        p_kitchen_name: kitchenName,
+        p_chef_name: chefName,
+        p_tagline: body.tagline?.trim() || null,
+        p_blurb: description,
+        p_offer_label: body.offerLabel?.trim() || null,
+        p_offer_type: body.offerType ?? null,
+        p_from_price:
+          body.fromPrice === undefined || body.fromPrice === null
+            ? null
+            : body.fromPrice,
+        p_photo_url: null,
+        p_is_vegetarian:
+          body.isVegetarian === undefined ? null : body.isVegetarian,
+        p_food_categories: foodCategories.length > 0 ? foodCategories : null,
+        p_availability_start: availabilityStart,
+        p_availability_end: availabilityEnd,
+        p_meals: mealPayloads,
+      });
+      if (error) this.mapCreateHomeChefError(error.message);
+      if (!data || typeof data !== 'object') {
+        throw new ServiceUnavailableException('Unable to create home chef.');
+      }
+      return this.mapCreatedKitchenRow(
+        data as Record<string, unknown>,
+        kitchenName,
+        chefName,
+      );
     }
-    if (!data || typeof data !== 'object') {
-      await this.tryRemoveAdminUploadedKitchenPhoto(client, photoUrl);
+
+    if (!adminId) {
+      throw new BadRequestException('Upload ownership cannot be verified.');
+    }
+
+    const normalizedToken = normalizeKitchenPhotoUploadToken(uploadToken);
+    const tokenHash = hashKitchenPhotoUploadToken(normalizedToken);
+    const claimId = createKitchenPhotoUploadClaimId(tokenHash, adminId);
+
+    let rpcResult: unknown;
+    let rpcError: { message: string } | null = null;
+    try {
+      if (mealPayloads.length > 0) {
+        const { data, error } = await client.rpc(
+          'admin_create_home_chef_with_photo_claim_with_meals',
+          {
+            p_token_hash: tokenHash,
+            p_admin_id: adminId,
+            p_claim_id: claimId,
+            p_kitchen_name: kitchenName,
+            p_chef_name: chefName,
+            p_tagline: body.tagline?.trim() || null,
+            p_blurb: description,
+            p_offer_label: body.offerLabel?.trim() || null,
+            p_offer_type: body.offerType ?? null,
+            p_from_price:
+              body.fromPrice === undefined || body.fromPrice === null
+                ? null
+                : body.fromPrice,
+            p_photo_url: null,
+            p_is_vegetarian:
+              body.isVegetarian === undefined ? null : body.isVegetarian,
+            p_food_categories: foodCategories.length > 0 ? foodCategories : null,
+            p_availability_start: availabilityStart,
+            p_availability_end: availabilityEnd,
+            p_meals: mealPayloads,
+          },
+        );
+        rpcResult = data;
+        rpcError = error ? { message: error.message } : null;
+      } else {
+        const rpcArgs = {
+          p_token_hash: tokenHash,
+          p_admin_id: adminId,
+          p_claim_id: claimId,
+          p_kitchen_name: kitchenName,
+          p_chef_name: chefName,
+          p_tagline: body.tagline?.trim() || null,
+          p_blurb: description,
+          p_offer_label: body.offerLabel?.trim() || null,
+          p_offer_type: body.offerType ?? null,
+          p_from_price:
+            body.fromPrice === undefined || body.fromPrice === null
+              ? null
+              : body.fromPrice,
+          p_photo_url: null,
+          p_is_vegetarian:
+            body.isVegetarian === undefined ? null : body.isVegetarian,
+          p_food_categories: foodCategories.length > 0 ? foodCategories : null,
+          p_availability_start: availabilityStart,
+          p_availability_end: availabilityEnd,
+        };
+        let { data, error } = await client.rpc(
+          'admin_create_home_chef_with_photo_claim',
+          rpcArgs,
+        );
+        if (error && this.isMissingKitchenWorkflowRpcArgError(error.message)) {
+          const legacy = await client.rpc(
+            'admin_create_home_chef_with_photo_claim',
+            {
+              p_token_hash: tokenHash,
+              p_admin_id: adminId,
+              p_claim_id: claimId,
+              p_kitchen_name: kitchenName,
+              p_chef_name: chefName,
+              p_tagline: body.tagline?.trim() || null,
+              p_blurb: description,
+              p_offer_label: body.offerLabel?.trim() || null,
+              p_offer_type: body.offerType ?? null,
+              p_from_price:
+                body.fromPrice === undefined || body.fromPrice === null
+                  ? null
+                  : body.fromPrice,
+              p_photo_url: null,
+              p_is_vegetarian:
+                body.isVegetarian === undefined ? null : body.isVegetarian,
+            },
+          );
+          data = legacy.data;
+          error = legacy.error;
+        }
+        rpcResult = data;
+        rpcError = error ? { message: error.message } : null;
+      }
+    } catch (err) {
+      await this.cleanupUploadAfterAtomicCreateFailure(client, tokenHash, adminId, claimId);
+      await this.cleanupMealPhotoClaimsAfterFailure(client, mealPayloads, adminId);
+      throw err;
+    }
+
+    if (rpcError) {
+      await this.cleanupUploadAfterAtomicCreateFailure(client, tokenHash, adminId, claimId);
+      await this.cleanupMealPhotoClaimsAfterFailure(client, mealPayloads, adminId);
+      this.mapAtomicCreateWithPhotoError(rpcError.message);
+    }
+
+    if (!rpcResult || typeof rpcResult !== 'object') {
+      await this.cleanupUploadAfterAtomicCreateFailure(client, tokenHash, adminId, claimId);
+      await this.cleanupMealPhotoClaimsAfterFailure(client, mealPayloads, adminId);
       throw new ServiceUnavailableException('Unable to create home chef.');
     }
 
-    const row = data as Record<string, unknown>;
+    return this.mapCreatedKitchenRow(
+      rpcResult as Record<string, unknown>,
+      kitchenName,
+      chefName,
+    );
+  }
+
+  async updateKitchen(
+    kitchenId: string,
+    body: UpdateAdminKitchenDto & { photoUrl?: unknown },
+    adminId: string,
+  ): Promise<AdminKitchenListItemDto> {
+    const client = this.requireAdmin();
+    if (!adminId) {
+      throw new BadRequestException('Admin identity is required.');
+    }
+    if (
+      body.photoUrl !== undefined &&
+      body.photoUrl !== null &&
+      String(body.photoUrl).trim() !== ''
+    ) {
+      throw new BadRequestException('Client-supplied photo URLs are not allowed.');
+    }
+    if (
+      body.adminRating !== null &&
+      (!Number.isFinite(body.adminRating) ||
+        body.adminRating < 0 ||
+        body.adminRating > 5 ||
+        Math.round(body.adminRating * 10) !== body.adminRating * 10)
+    ) {
+      throw new BadRequestException(
+        'Admin rating must be between 0 and 5 with at most one decimal place.',
+      );
+    }
+
+    let photoClaim: { tokenHash: string; claimId: string } | null = null;
+    if (body.photoUploadToken) {
+      const uploadToken = normalizeKitchenPhotoUploadToken(body.photoUploadToken);
+      const tokenHash = hashKitchenPhotoUploadToken(uploadToken);
+      photoClaim = {
+        tokenHash,
+        claimId: createKitchenPhotoUploadClaimId(tokenHash, adminId),
+      };
+    }
+
+    let data: unknown;
+    let error: { message: string; code?: string } | null = null;
+    let rpcStatus: number | null = null;
+    try {
+      const result = await client.rpc(
+        'admin_update_home_chef_photo_and_rating',
+        {
+          p_kitchen_id: kitchenId,
+          p_admin_id: adminId,
+          p_admin_rating: body.adminRating,
+          p_token_hash: photoClaim?.tokenHash ?? null,
+          p_claim_id: photoClaim?.claimId ?? null,
+        },
+      );
+      rpcStatus = result.status;
+      data = result.data;
+      error = result.error;
+    } catch (caught) {
+      this.logger.error(
+        `Admin kitchen update outcome is unknown: ${caught instanceof Error ? caught.message : String(caught)}`,
+      );
+      throw new ServiceUnavailableException(
+        'Update outcome is unknown. Retry the save; the photo upload is retained.',
+      );
+    }
+
+    if (error) {
+      const message = error.message.toLowerCase();
+      if (rpcStatus === 0) {
+        this.logger.error(
+          `Admin kitchen update RPC transport failed: ${error.message}`,
+        );
+        throw new ServiceUnavailableException(
+          'Update outcome is unknown. Retry the save; the photo upload is retained.',
+        );
+      }
+      const legacyConsumedClaim = message.includes(
+        'legacy consumed photo claim cannot validate the original rating',
+      );
+      const retryPayloadMismatch = message.includes(
+        'photo update retry payload mismatch',
+      );
+      if (photoClaim && !retryPayloadMismatch && !legacyConsumedClaim) {
+        await this.cleanupUploadAfterAtomicCreateFailure(
+          client,
+          photoClaim.tokenHash,
+          adminId,
+          photoClaim.claimId,
+        );
+      }
+      if (legacyConsumedClaim) {
+        throw new ConflictException(
+          'This photo upload was already consumed before retry protection was installed. Refresh kitchen details; if the rating needs changing, edit it separately.',
+        );
+      }
+      if (retryPayloadMismatch) {
+        throw new ConflictException(
+          'Photo update retry does not match the original rating. Retry the original save before changing the rating.',
+        );
+      }
+      if (message.includes('kitchen not found')) {
+        throw new NotFoundException('Kitchen not found.');
+      }
+      if (error.code === 'P0002') {
+        throw new BadRequestException(
+          'Photo upload is no longer available. Please upload the photo again.',
+        );
+      }
+      if (message.includes('admin_rating must') || message.includes('rating')) {
+        throw new BadRequestException(
+          'Admin rating must be between 0 and 5 with at most one decimal place.',
+        );
+      }
+      if (/permission denied|42501|function .* does not exist/i.test(message)) {
+        this.logger.error(`Admin kitchen update RPC unavailable: ${error.message}`);
+        throw new ServiceUnavailableException(
+          'Home chef editing is not ready. Apply migration 600, then retry.',
+        );
+      }
+      this.logger.error(`Admin kitchen update failed: ${error.message}`);
+      throw new ServiceUnavailableException('Unable to update home chef.');
+    }
+
+    if (!data || typeof data !== 'object') {
+      this.logger.error('Admin kitchen update returned no result; outcome is unknown.');
+      throw new ServiceUnavailableException(
+        'Update outcome is unknown. Retry the save; the photo upload is retained.',
+      );
+    }
+
+    return this.mapCreatedKitchenRow(
+      data as Record<string, unknown>,
+      '',
+      '',
+    );
+  }
+
+  async setKitchenActive(
+    kitchenId: string,
+    isActive: boolean,
+    adminId: string,
+  ): Promise<{ id: string; isActive: boolean; archivedAt: string | null }> {
+    const client = this.requireAdmin();
+    if (!adminId) {
+      throw new BadRequestException('Admin identity is required.');
+    }
+    if (typeof isActive !== 'boolean') {
+      throw new BadRequestException('Kitchen availability must be a boolean.');
+    }
+
+    let data: unknown;
+    let error: { message: string; code?: string } | null = null;
+    try {
+      const result = await client.rpc('admin_set_kitchen_active', {
+        p_kitchen_id: kitchenId,
+        p_admin_id: adminId,
+        p_is_active: isActive,
+      });
+      data = result.data;
+      error = result.error;
+    } catch (caught) {
+      this.logger.error(
+        `Kitchen availability update failed: ${caught instanceof Error ? caught.message : String(caught)}`,
+      );
+      throw new ServiceUnavailableException(
+        'Unable to update kitchen availability.',
+      );
+    }
+
+    if (error) {
+      const message = error.message;
+      if (/kitchen not found/i.test(message)) {
+        throw new NotFoundException('Kitchen not found.');
+      }
+      if (/archived kitchen/i.test(message)) {
+        throw new ConflictException(
+          'Archived kitchens cannot be enabled or disabled.',
+        );
+      }
+      if (/admin authorization required/i.test(message)) {
+        throw new ForbiddenException('Admin authorization is required.');
+      }
+      if (/function .*admin_set_kitchen_active.*does not exist/i.test(message)) {
+        throw new ServiceUnavailableException(
+          'Kitchen availability controls are not ready. Apply migration 20261175000000_admin_kitchen_menu_availability_controls.sql, then retry.',
+        );
+      }
+      this.logger.error(`Kitchen availability update failed: ${message}`);
+      throw new ServiceUnavailableException(
+        'Unable to update kitchen availability.',
+      );
+    }
+
+    if (!data || typeof data !== 'object' || Array.isArray(data)) {
+      throw new ServiceUnavailableException(
+        'Kitchen availability update returned an invalid response.',
+      );
+    }
+    const status = data as Record<string, unknown>;
+    if (
+      status.id !== kitchenId ||
+      typeof status.isActive !== 'boolean' ||
+      !(
+        typeof status.archivedAt === 'string' ||
+        status.archivedAt === null
+      )
+    ) {
+      throw new ServiceUnavailableException(
+        'Kitchen availability update returned an invalid response.',
+      );
+    }
+    return {
+      id: status.id,
+      isActive: status.isActive,
+      archivedAt: status.archivedAt,
+    };
+  }
+
+  private async cleanupMealPhotoClaimsAfterFailure(
+    client: SupabaseClient,
+    meals: Array<{ photoTokenHash: string | null; photoClaimId: string | null }>,
+    adminId: string,
+  ): Promise<void> {
+    for (const meal of meals) {
+      if (!meal.photoTokenHash || !meal.photoClaimId) continue;
+      try {
+        await this.cleanupUploadAfterAtomicCreateFailure(
+          client,
+          meal.photoTokenHash,
+          adminId,
+          meal.photoClaimId,
+        );
+      } catch {
+        // Best-effort cleanup; original create error is more important.
+      }
+    }
+  }
+
+  private mapCreatedKitchenRow(
+    row: Record<string, unknown>,
+    fallbackKitchenName: string,
+    fallbackChefName: string,
+  ): AdminKitchenListItemDto {
     return {
       id: String(row.id),
-      kitchenName: String(row.kitchenName ?? kitchenName),
+      kitchenName: String(row.kitchenName ?? fallbackKitchenName),
       cookId: String(row.cookId),
-      chefName: String(row.chefName ?? chefName),
-      isVerified: false,
-      hasMenu: false,
+      chefName: String(row.chefName ?? fallbackChefName),
+      isVerified: row.isVerified === undefined ? false : Boolean(row.isVerified),
+      hasMenu: row.hasMenu === undefined ? false : Boolean(row.hasMenu),
       isVegetarian:
         row.isVegetarian === null || row.isVegetarian === undefined
           ? null
@@ -618,6 +1295,10 @@ export class AdminService {
         row.rating === null || row.rating === undefined
           ? null
           : Number(row.rating),
+      adminRating:
+        row.adminRating === null || row.adminRating === undefined
+          ? null
+          : Number(row.adminRating),
       reviewCount: Number(row.reviewCount ?? 0),
       fromPrice:
         row.fromPrice === null || row.fromPrice === undefined
@@ -628,7 +1309,209 @@ export class AdminService {
           ? row.photoUrl
           : null,
       createdAt: String(row.createdAt ?? new Date().toISOString()),
+      tagline:
+        typeof row.tagline === 'string' && row.tagline.trim() ? row.tagline : null,
+      description:
+        typeof row.description === 'string' && row.description.trim()
+          ? row.description
+          : null,
+      foodCategories: Array.isArray(row.foodCategories)
+        ? row.foodCategories.filter((c): c is string => typeof c === 'string')
+        : [],
+      availabilityStart:
+        typeof row.availabilityStart === 'string' && row.availabilityStart.trim()
+          ? row.availabilityStart
+          : null,
+      availabilityEnd:
+        typeof row.availabilityEnd === 'string' && row.availabilityEnd.trim()
+          ? row.availabilityEnd
+          : null,
+      isActive: row.isActive === undefined ? true : Boolean(row.isActive),
+      archivedAt:
+        typeof row.archivedAt === 'string' && row.archivedAt.trim()
+          ? row.archivedAt
+          : null,
+      ...(row.alreadyCreated ? { alreadyCreated: true } : {}),
     };
+  }
+
+  private mapAtomicCreateWithPhotoError(message: string): never {
+    const lower = message.toLowerCase();
+    if (
+      lower.includes('upload already consumed') ||
+      lower.includes('already consumed')
+    ) {
+      throw new ConflictException('Upload token has already been used.');
+    }
+    if (
+      lower.includes('upload consume claim mismatch') ||
+      lower.includes('upload claim mismatch') ||
+      lower.includes('upload not owned by admin') ||
+      lower.includes('upload cannot be consumed') ||
+      lower.includes('upload token expired') ||
+      lower.includes('upload claim expired') ||
+      lower.includes('upload not found') ||
+      lower.includes('consumed upload missing kitchen reference') ||
+      lower.includes('consumed upload kitchen not found')
+    ) {
+      throw new BadRequestException(
+        'Upload token is invalid, expired, not owned by this admin, or no longer available.',
+      );
+    }
+    // Reuse existing kitchen-create mapping (duplicate name, photo_url validation, etc.).
+    this.mapCreateHomeChefError(message);
+  }
+
+  private async cleanupUploadAfterAtomicCreateFailure(
+    client: SupabaseClient,
+    tokenHash: string,
+    adminId: string,
+    claimId: string,
+  ): Promise<void> {
+    try {
+      // Preferred for claimed uploads: release matching claim to cleanup_pending.
+      const released = await client.rpc(
+        'admin_release_claimed_kitchen_photo_upload_for_cleanup',
+        {
+          p_token_hash: tokenHash,
+          p_admin_id: adminId,
+          p_claim_id: claimId,
+        },
+      );
+      if (!released.error) {
+        const row = this.firstRpcRow<Record<string, unknown>>(released.data);
+        const bucket = String(row?.bucket ?? KITCHEN_PHOTOS_BUCKET);
+        const storagePath = String(row?.storagePath ?? row?.storage_path ?? '');
+        const status = String(row?.status ?? '');
+        if (status !== 'cleaned' && storagePath) {
+          await this.attemptDurableKitchenPhotoCleanup(
+            client,
+            tokenHash,
+            adminId,
+            bucket,
+            storagePath,
+          );
+        }
+        return;
+      }
+
+      const releaseMsg = released.error.message.toLowerCase();
+      if (
+        releaseMsg.includes('already consumed') ||
+        releaseMsg.includes('not owned') ||
+        releaseMsg.includes('consume claim mismatch')
+      ) {
+        return; // Never delete a consumed/referenced or non-owned upload.
+      }
+
+      // Active or expired-claim uploads can be moved to cleanup_pending by intent RPC.
+      const requested = await this.requestKitchenPhotoUploadCleanupIntent(
+        client,
+        tokenHash,
+        adminId,
+      );
+      if (requested.alreadyCleaned) return;
+      await this.attemptDurableKitchenPhotoCleanup(
+        client,
+        tokenHash,
+        adminId,
+        requested.bucket,
+        requested.storagePath,
+      );
+    } catch (error) {
+      // Never convert a create failure into a destructive/unsafe cleanup action.
+      this.logger.warn(
+        `Post-failure kitchen photo cleanup was skipped/failed: ${
+          error instanceof Error ? error.message : 'unknown error'
+        }`,
+      );
+    }
+  }
+
+  /**
+   * Protected/manual maintenance retry: recover expired/expired-claim uploads and
+   * process a bounded batch of durable pending cleanup records. Admin-only;
+   * scope is intentionally global for temporary kitchen photo upload maintenance
+   * (no client-supplied paths/URLs) and every invocation is audit-logged.
+   */
+  async retryPendingKitchenPhotoCleanups(
+    actorAdminId?: string,
+  ): Promise<AdminKitchenPhotoCleanupRetryResultDto> {
+    const client = this.requireAdmin();
+    const actor =
+      typeof actorAdminId === 'string' && actorAdminId.trim()
+        ? `${actorAdminId.slice(0, 8)}â€¦`
+        : 'unknown-admin';
+    this.logger.warn(
+      `Manual kitchen photo cleanup maintenance retry requested actor=${actor}`,
+    );
+
+    const recovered = await this.recoverKitchenPhotoUploads(client);
+    const pending = await this.listPendingKitchenPhotoUploadCleanups(client);
+    const items: AdminKitchenPhotoCleanupRetryResultDto['items'] = [];
+    let cleaned = 0;
+    let retryableFailures = 0;
+
+    for (const record of pending) {
+      const result = await this.attemptDurableKitchenPhotoCleanup(
+        client,
+        record.tokenHash,
+        record.adminId,
+        record.bucket,
+        record.storagePath,
+      );
+      if (result.cleaned) {
+        cleaned += 1;
+        items.push({ storagePath: record.storagePath, status: 'cleaned' });
+      } else {
+        retryableFailures += 1;
+        items.push({ storagePath: record.storagePath, status: 'retryable' });
+      }
+    }
+
+    const summary = {
+      recovered,
+      processed: pending.length,
+      cleaned,
+      retryableFailures,
+      items,
+    };
+    this.logger.warn(
+      `Manual kitchen photo cleanup maintenance retry completed actor=${actor} recovered=${JSON.stringify(recovered)} processed=${pending.length} cleaned=${cleaned} retryableFailures=${retryableFailures}`,
+    );
+    return summary;
+  }
+
+  private isMissingKitchenWorkflowRpcArgError(message: string): boolean {
+    const lower = message.toLowerCase();
+    return (
+      (lower.includes('function') && lower.includes('does not exist')) ||
+      lower.includes('could not find the function') ||
+      lower.includes('p_food_categories') ||
+      lower.includes('p_availability_start') ||
+      lower.includes('p_availability_end')
+    ) && (lower.includes('admin_create_home_chef') || lower.includes('schema cache'));
+  }
+
+  private isMissingKitchenWorkflowColumnError(
+    error: { code?: string; message?: string } | null | undefined,
+  ): boolean {
+    const message = String(error?.message ?? '').toLowerCase();
+    const code = String(error?.code ?? '');
+    return (
+      (code === '42703' || code === 'PGRST204' || message.includes('does not exist') || message.includes('schema cache')) &&
+      [
+        'food_categories',
+        'availability_start',
+        'availability_end',
+        'is_active',
+        'archived_at',
+        'tagline',
+        'admin_rating',
+      ].some((col) =>
+        message.includes(col),
+      )
+    );
   }
 
   private mapCreateHomeChefError(message: string): never {
@@ -642,7 +1525,7 @@ export class AdminService {
       );
     }
     if (
-      /kitchen_name is required|chef_name is required|offer_type|from_price|photo_url|22023/i.test(
+      /kitchen_name is required|chef_name is required|offer_type|from_price|photo_url|availability|food_categories|22023/i.test(
         message,
       )
     ) {
@@ -651,7 +1534,7 @@ export class AdminService {
     if (/permission denied|42501|function .* does not exist/i.test(message)) {
       this.logger.error(`Admin create home chef RPC unavailable: ${message}`);
       throw new ServiceUnavailableException(
-        'Home chef create is not ready. Apply migrations 20261151000000_admin_create_home_chef_rpc.sql and 20261152000000_admin_create_home_chef_lock_and_photo.sql, then retry.',
+        'Home chef create is not ready. Apply the required admin kitchen migrations (510/520/530/540/560 as applicable), then retry.',
       );
     }
     this.logger.error(`Admin create home chef failed: ${message}`);
@@ -670,10 +1553,30 @@ export class AdminService {
     const rangeFrom = (query.page - 1) * query.pageSize;
     const rangeTo = rangeFrom + query.pageSize - 1;
 
-    let builder = client
-      .from('kitchens')
-      .select(
-        `
+    const selectWithWorkflow = `
+        id,
+        name,
+        tagline,
+        food_categories,
+        availability_start,
+        availability_end,
+        is_active,
+        archived_at,
+        created_at,
+        cook:cooks!inner (
+          id,
+          display_name,
+          blurb,
+          is_verified,
+          is_vegetarian,
+          rating,
+          admin_rating,
+          review_count,
+          from_price,
+          photo_url
+        )
+      `;
+    const selectLegacy = `
         id,
         name,
         created_at,
@@ -687,62 +1590,67 @@ export class AdminService {
           from_price,
           photo_url
         )
-      `,
-        { count: 'exact' },
+      `;
+
+    const runQuery = async (select: string) => {
+      let builder = client.from('kitchens').select(select, { count: 'exact' });
+
+      if (query.q) {
+        const pattern = `%${this.escapeIlikePattern(query.q)}%`;
+        const { data: matchingCooks, error: cookSearchError } = await client
+          .from('cooks')
+          .select('id')
+          .ilike('display_name', pattern)
+          .limit(500);
+
+        if (cookSearchError) {
+          this.logger.error(
+            `Admin kitchens chef-name search failed: ${cookSearchError.message}`,
+          );
+          throw new ServiceUnavailableException('Unable to load admin kitchens.');
+        }
+
+        const cookIds = (matchingCooks ?? [])
+          .map((row) =>
+            row && typeof row === 'object' && 'id' in row
+              ? String((row as { id: unknown }).id)
+              : '',
+          )
+          .filter((id) => id.length > 0);
+
+        if (cookIds.length > 0) {
+          const quoted = this.quotePostgrestFilterValue(pattern);
+          builder = builder.or(
+            `name.ilike.${quoted},cook_id.in.(${cookIds.join(',')})`,
+          );
+        } else {
+          builder = builder.ilike('name', pattern);
+        }
+      }
+      if (query.verified !== undefined) {
+        builder = builder.eq('cooks.is_verified', query.verified);
+      }
+
+      return builder
+        .order(query.sort, { ascending: query.order === 'asc' })
+        .order('id', { ascending: true })
+        .range(rangeFrom, rangeTo);
+    };
+
+    let { data, error, count } = await runQuery(selectWithWorkflow);
+    if (error && this.isMissingKitchenWorkflowColumnError(error)) {
+      this.logger.warn(
+        'Admin kitchens workflow columns missing; falling back to legacy select.',
       );
-
-    if (query.q) {
-      // PostgREST `.or()` cannot reliably filter embedded `cooks.display_name`
-      // on the kitchens resource (live searches return 500 / empty errors).
-      // Resolve matching cook ids first, then OR kitchen name + cook_id.
-      const pattern = `%${this.escapeIlikePattern(query.q)}%`;
-      const { data: matchingCooks, error: cookSearchError } = await client
-        .from('cooks')
-        .select('id')
-        .ilike('display_name', pattern)
-        .limit(500);
-
-      if (cookSearchError) {
-        this.logger.error(
-          `Admin kitchens chef-name search failed: ${cookSearchError.message}`,
-        );
-        throw new ServiceUnavailableException('Unable to load admin kitchens.');
-      }
-
-      const cookIds = (matchingCooks ?? [])
-        .map((row) =>
-          row && typeof row === 'object' && 'id' in row
-            ? String((row as { id: unknown }).id)
-            : '',
-        )
-        .filter((id) => id.length > 0);
-
-      if (cookIds.length > 0) {
-        const quoted = this.quotePostgrestFilterValue(pattern);
-        builder = builder.or(
-          `name.ilike.${quoted},cook_id.in.(${cookIds.join(',')})`,
-        );
-      } else {
-        builder = builder.ilike('name', pattern);
-      }
+      ({ data, error, count } = await runQuery(selectLegacy));
     }
-    if (query.verified !== undefined) {
-      builder = builder.eq('cooks.is_verified', query.verified);
-    }
-
-    const { data, error, count } = await builder
-      .order(query.sort, { ascending: query.order === 'asc' })
-      .order('id', { ascending: true })
-      .range(rangeFrom, rangeTo);
 
     if (error) {
-      this.logger.error(
-        `Admin kitchens listing failed: ${error.message}`,
-      );
+      this.logger.error(`Admin kitchens listing failed: ${error.message}`);
       throw new ServiceUnavailableException('Unable to load admin kitchens.');
     }
 
-    const rows = (data ?? []) as AdminKitchenQueryRow[];
+    const rows = (data ?? []) as unknown as AdminKitchenQueryRow[];
     const kitchenIdsWithMenu = await this.loadKitchenIdsWithAvailableDishes(
       client,
       rows.map((row) => row.id),
@@ -765,8 +1673,96 @@ export class AdminService {
   }
 
   /**
+   * Securely delete or archive a kitchen. Historical references => archive.
+   * Storage photo is removed only when safe (hard-deleted kitchen, no other references).
+   */
+  async deleteKitchen(
+    kitchenId: string,
+    adminId: string,
+  ): Promise<DeleteAdminKitchenResultDto> {
+    const client = this.requireAdmin();
+    const { data, error } = await client.rpc('admin_delete_or_archive_kitchen', {
+      p_kitchen_id: kitchenId,
+      p_admin_id: adminId,
+    });
+
+    if (error) {
+      const message = error.message ?? '';
+      if (/kitchen not found|P0002/i.test(message)) {
+        throw new NotFoundException('Kitchen not found.');
+      }
+      if (/permission denied|42501|function .* does not exist/i.test(message)) {
+        this.logger.error(`Admin delete kitchen RPC unavailable: ${message}`);
+        throw new ServiceUnavailableException(
+          'Kitchen delete/archive is not ready. Apply migration 20261156000000_admin_home_chef_workflow_completion.sql, then retry.',
+        );
+      }
+      this.logger.error(`Admin delete kitchen failed: ${message}`);
+      throw new ServiceUnavailableException('Unable to delete or archive kitchen.');
+    }
+
+    const row = (data ?? {}) as Record<string, unknown>;
+    const action = row.action === 'deleted' ? 'deleted' : 'archived';
+    const photoUrl = typeof row.photoUrl === 'string' ? row.photoUrl : null;
+
+    if (action === 'deleted' && photoUrl) {
+      await this.cleanupKitchenPhotoIfUnreferenced(client, photoUrl, kitchenId);
+    }
+
+    return {
+      action,
+      kitchenId: String(row.kitchenId ?? kitchenId),
+      kitchenName: String(row.kitchenName ?? ''),
+    };
+  }
+
+  private async cleanupKitchenPhotoIfUnreferenced(
+    client: ReturnType<typeof this.requireAdmin>,
+    photoUrl: string,
+    deletedKitchenId: string,
+  ): Promise<void> {
+    try {
+      const { data: refs, error: refError } = await client
+        .from('cooks')
+        .select('id, photo_url')
+        .eq('photo_url', photoUrl)
+        .limit(2);
+      if (refError) {
+        this.logger.warn(`Kitchen photo reference check failed: ${refError.message}`);
+        return;
+      }
+      if ((refs ?? []).length > 0) {
+        return; // Still referenced by another cook/kitchen.
+      }
+
+      // Only delete known kitchen-photos/admin-uploads objects.
+      const marker = `/storage/v1/object/public/${KITCHEN_PHOTOS_BUCKET}/`;
+      const idx = photoUrl.indexOf(marker);
+      if (idx < 0) return;
+      const storagePath = photoUrl.slice(idx + marker.length);
+      if (!storagePath.startsWith(`${KITCHEN_PHOTO_UPLOAD_PREFIX}/`)) return;
+      if (storagePath.includes('..') || storagePath.includes('\\')) return;
+
+      const { error: removeError } = await client.storage
+        .from(KITCHEN_PHOTOS_BUCKET)
+        .remove([storagePath]);
+      if (removeError) {
+        this.logger.warn(
+          `Kitchen photo storage cleanup failed for deleted kitchen ${deletedKitchenId}: ${removeError.message}`,
+        );
+      }
+    } catch (error) {
+      this.logger.warn(
+        `Kitchen photo storage cleanup skipped for deleted kitchen ${deletedKitchenId}: ${
+          error instanceof Error ? error.message : 'unknown error'
+        }`,
+      );
+    }
+  }
+
+  /**
    * Paginated admin delivery partners list (read-only).
-   * Account status ≠ online presence; currentlyDelivering = active assignment.
+   * Account status â‰  online presence; currentlyDelivering = active assignment.
    */
   async listDeliveryPartners(
     rawQuery: ListAdminDeliveryPartnersQueryDto,
@@ -862,7 +1858,7 @@ export class AdminService {
   /**
    * Register a delivery partner for an existing profile (looked up by phone).
    * Uses dt_upsert_delivery_partner + optional dt_set_delivery_partner_status.
-   * Does not create auth accounts — the rider must already be signed up.
+   * Does not create auth accounts â€” the rider must already be signed up.
    */
   async createDeliveryPartner(
     body: CreateAdminDeliveryPartnerDto,
@@ -991,7 +1987,7 @@ export class AdminService {
 
   /**
    * Paginated admin customer list (profiles with roles.code = 'customer').
-   * Order counts / last order date come from a batched orders query — no N+1.
+   * Order counts / last order date come from a batched orders query â€” no N+1.
    */
   async listCustomers(
     rawQuery: ListAdminCustomersQueryDto,
@@ -1066,7 +2062,7 @@ export class AdminService {
     /**
      * Same identity set as dashboard registeredCustomers:
      * user_roles where role_id = customer, join profiles via profile_id.
-     * Do not start from profiles with a reverse embed filter — that path
+     * Do not start from profiles with a reverse embed filter â€” that path
      * returned empty totals while the dashboard count stayed correct.
      */
     let builder = client
@@ -1255,10 +2251,33 @@ export class AdminService {
     const rangeTo = rangeFrom + query.pageSize - 1;
     const nowMs = Date.now();
 
-    let builder = client
-      .from('orders')
-      .select(
-        `
+    const orderListSelectWithCod = `
+        id,
+        order_number,
+        status,
+        payment_status,
+        payment_method,
+        total,
+        currency,
+        collector_name,
+        kitchen_id,
+        pickup_stop_name,
+        journey_from,
+        journey_to,
+        bus_number,
+        created_at,
+        updated_at,
+        cashfree_order_id,
+        cashfree_cf_order_id,
+        cashfree_payment_id,
+        payment_verified_at,
+        payment_collected_at,
+        payment_collected_by,
+        payment_collection_source,
+        kitchens ( name ),
+        profiles:profiles!orders_user_id_profiles_restrict_fkey ( id, full_name, email, phone )
+      `;
+    const orderListSelectLegacy = `
         id,
         order_number,
         status,
@@ -1278,61 +2297,104 @@ export class AdminService {
         cashfree_payment_id,
         payment_verified_at,
         kitchens ( name ),
-        profiles ( id, full_name, email, phone )
-      `,
-        { count: 'exact' },
-      );
+        profiles:profiles!orders_user_id_profiles_restrict_fkey ( id, full_name, email, phone )
+      `;
+    const isMissingCodColumnError = (error: { message?: string; code?: string } | null | undefined): boolean => {
+      const message = (error?.message ?? '').toLowerCase();
+      const code = (error?.code ?? '').toLowerCase();
+      return (
+        message.includes('payment_method') ||
+        message.includes('payment_collected_at') ||
+        message.includes('payment_collected_by') ||
+        message.includes('payment_collection_source')
+      ) && (message.includes('does not exist') || code === '42703' || code === 'pgrst204');
+    };
 
-    if (query.q) {
-      builder = builder.ilike(
-        'order_number',
-        `%${this.escapeIlikePattern(query.q)}%`,
-      );
-    }
-    if (query.journey) {
-      const pattern = `%${this.escapeIlikePattern(query.journey)}%`;
-      builder = builder.or(
-        `journey_from.ilike.${pattern},journey_to.ilike.${pattern}`,
-      );
-    }
-    if (query.busNumber) {
-      builder = builder.ilike(
-        'bus_number',
-        `%${this.escapeIlikePattern(query.busNumber)}%`,
-      );
-    }
-    if (query.status) {
-      builder = builder.eq('status', query.status);
-    }
-    if (query.paymentStatus) {
-      builder = builder.eq('payment_status', query.paymentStatus);
-    }
-    if (query.from) {
-      builder = builder.gte('created_at', this.toRangeStartIso(query.from));
-    }
-    if (query.to) {
-      builder = builder.lte('created_at', this.toRangeEndIso(query.to));
-    }
-    if (query.unassigned) {
-      const assignedIds = await this.loadActiveAssignedOrderIds(client);
-      if (assignedIds.length > 0) {
-        const inList = `(${assignedIds.map((id) => `"${id}"`).join(',')})`;
+    const unassignedOrderIds = query.unassigned
+      ? await this.loadActiveAssignedOrderIds(client)
+      : [];
+
+    const buildListBuilder = (select: string) => {
+      let builder = client
+        .from('orders')
+        .select(select, { count: 'exact' });
+
+      if (query.q) {
+        builder = builder.ilike(
+          'order_number',
+          `%${this.escapeIlikePattern(query.q)}%`,
+        );
+      }
+      if (query.journey) {
+        const pattern = `%${this.escapeIlikePattern(query.journey)}%`;
+        builder = builder.or(
+          `journey_from.ilike.${pattern},journey_to.ilike.${pattern}`,
+        );
+      }
+      if (query.busNumber) {
+        builder = builder.ilike(
+          'bus_number',
+          `%${this.escapeIlikePattern(query.busNumber)}%`,
+        );
+      }
+      if (query.status) {
+        builder = builder.eq('status', query.status);
+      }
+      if (query.paymentStatus) {
+        builder = builder.eq('payment_status', query.paymentStatus);
+      }
+      if (query.paymentMethod) {
+        if (query.paymentMethod === 'unknown') {
+          builder = builder.is('payment_method', null);
+        } else {
+          builder = builder.eq('payment_method', query.paymentMethod);
+        }
+      }
+      if (query.from) {
+        builder = builder.gte('created_at', this.toRangeStartIso(query.from));
+      }
+      if (query.to) {
+        builder = builder.lte('created_at', this.toRangeEndIso(query.to));
+      }
+      if (query.unassigned && unassignedOrderIds.length > 0) {
+        const inList = `(${unassignedOrderIds.map((id) => `"${id}"`).join(',')})`;
         builder = builder.not('id', 'in', inList);
       }
+
+      return builder;
+    };
+
+    const runListQuery = (select: string) => {
+      const builder = buildListBuilder(select);
+      if (query.sort === 'priority' || query.sort === 'priority_medium') {
+        return builder
+          .order('created_at', { ascending: true })
+          .range(0, PRIORITY_SORT_FETCH_CAP - 1);
+      }
+      return builder
+        .order(query.sort, { ascending: query.order === 'asc' })
+        .range(rangeFrom, rangeTo);
+    };
+
+    let { data, error, count } = await runListQuery(orderListSelectWithCod);
+    if (error && isMissingCodColumnError(error)) {
+      if (query.paymentMethod) {
+        throw new ServiceUnavailableException(
+          'Payment method filtering requires migration 20261155000000_cod_orders_payment_method.sql to be applied.',
+        );
+      }
+      ({ data, error, count } = await runListQuery(orderListSelectLegacy));
     }
 
-    // Priority is computed from created_at vs now — sort in memory so High/Low
+    if (error) {
+      throw new ServiceUnavailableException('Unable to load admin orders.');
+    }
+
+    // Priority is computed from created_at vs now â€” sort in memory so High/Low
     // bands and oldest-within-band stay correct across pages (no stored column).
     if (query.sort === 'priority' || query.sort === 'priority_medium') {
-      const { data, error, count } = await builder
-        .order('created_at', { ascending: true })
-        .range(0, PRIORITY_SORT_FETCH_CAP - 1);
-      if (error) {
-        throw new ServiceUnavailableException('Unable to load admin orders.');
-      }
-
       const total = count ?? 0;
-      const mapped = ((data ?? []) as AdminOrderListRow[]).map((row) =>
+      const mapped = ((data ?? []) as unknown as AdminOrderListRow[]).map((row) =>
         this.toListItem(row, nowMs),
       );
       const priorityMode =
@@ -1359,15 +2421,8 @@ export class AdminService {
       };
     }
 
-    const { data, error, count } = await builder
-      .order(query.sort, { ascending: query.order === 'asc' })
-      .range(rangeFrom, rangeTo);
-    if (error) {
-      throw new ServiceUnavailableException('Unable to load admin orders.');
-    }
-
     const total = count ?? 0;
-    const items = ((data ?? []) as AdminOrderListRow[]).map((row) =>
+    const items = ((data ?? []) as unknown as AdminOrderListRow[]).map((row) =>
       this.toListItem(row, nowMs),
     );
 
@@ -1389,10 +2444,54 @@ export class AdminService {
   async getOrder(orderId: string): Promise<AdminOrderDetailDto> {
     const client = this.requireAdmin();
 
-    const { data, error } = await client
-      .from('orders')
-      .select(
-        `
+    const orderDetailSelectWithCod = `
+        id,
+        order_number,
+        user_id,
+        status,
+        payment_status,
+        payment_method,
+        collector_name,
+        collector_phone,
+        collection_point,
+        kitchen_note,
+        pickup_note,
+        kitchen_id,
+        pickup_stop_name,
+        pickup_time,
+        journey_from,
+        journey_to,
+        journey_date,
+        bus_number,
+        seat_number,
+        subtotal,
+        pickup_service_fee,
+        tax_amount,
+        total,
+        currency,
+        created_at,
+        updated_at,
+        cashfree_order_id,
+        cashfree_cf_order_id,
+        cashfree_payment_id,
+        payment_verified_at,
+        payment_collected_at,
+        payment_collected_by,
+        payment_collection_source,
+        kitchens ( name ),
+        profiles:profiles!orders_user_id_profiles_restrict_fkey ( id, full_name, email, phone ),
+        order_items (
+          id,
+          dish_id,
+          dish_code,
+          dish_name,
+          unit_price,
+          quantity,
+          line_total,
+          created_at
+        )
+      `;
+    const orderDetailSelectLegacy = `
         id,
         order_number,
         user_id,
@@ -1423,7 +2522,7 @@ export class AdminService {
         cashfree_payment_id,
         payment_verified_at,
         kitchens ( name ),
-        profiles ( id, full_name, email, phone ),
+        profiles:profiles!orders_user_id_profiles_restrict_fkey ( id, full_name, email, phone ),
         order_items (
           id,
           dish_id,
@@ -1434,10 +2533,31 @@ export class AdminService {
           line_total,
           created_at
         )
-      `,
-      )
+      `;
+    const isMissingCodColumnError = (err: { message?: string; code?: string } | null | undefined): boolean => {
+      const message = (err?.message ?? '').toLowerCase();
+      const code = (err?.code ?? '').toLowerCase();
+      return (
+        message.includes('payment_method') ||
+        message.includes('payment_collected_at') ||
+        message.includes('payment_collected_by') ||
+        message.includes('payment_collection_source')
+      ) && (message.includes('does not exist') || code === '42703' || code === 'pgrst204');
+    };
+
+    let { data, error } = await client
+      .from('orders')
+      .select(orderDetailSelectWithCod)
       .eq('id', orderId)
       .maybeSingle();
+
+    if (error && isMissingCodColumnError(error)) {
+      ({ data, error } = await client
+        .from('orders')
+        .select(orderDetailSelectLegacy)
+        .eq('id', orderId)
+        .maybeSingle());
+    }
 
     if (error) {
       throw new ServiceUnavailableException('Unable to load order detail.');
@@ -1449,6 +2569,84 @@ export class AdminService {
     return this.toDetail(data as AdminOrderDetailRow, Date.now());
   }
 
+  async confirmCodCollection(
+    orderId: string,
+    actorUserId: string,
+    source: 'admin' | 'rider' = 'admin',
+  ): Promise<{
+    applied: boolean;
+    orderId: string;
+    paymentStatus: string;
+    alreadyCollected: boolean;
+    paymentCollectedAt: string | null;
+    paymentCollectedBy: string | null;
+    paymentCollectionSource: string | null;
+  }> {
+    const client = this.requireAdmin();
+    const { data, error } = await client.rpc('order_confirm_cod_collection', {
+      p_order_id: orderId,
+      p_actor_user_id: actorUserId,
+      p_source: source,
+    });
+
+    if (error) {
+      this.throwCodCollectionError(error.message);
+    }
+
+    const row = Array.isArray(data) ? data[0] : data;
+    if (!row?.order_id) {
+      throw new ServiceUnavailableException(
+        'COD collection confirmation did not return a result.',
+      );
+    }
+
+    return {
+      applied: Boolean(row.applied),
+      orderId: row.order_id as string,
+      paymentStatus: String(row.payment_status ?? 'pending'),
+      alreadyCollected: Boolean(row.already_collected),
+      paymentCollectedAt: (row.payment_collected_at as string | null) ?? null,
+      paymentCollectedBy: (row.payment_collected_by as string | null) ?? null,
+      paymentCollectionSource:
+        (row.payment_collection_source as string | null) ?? null,
+    };
+  }
+
+  private throwCodCollectionError(message: string): never {
+    const lower = message.toLowerCase();
+    if (lower.includes('order not found')) {
+      throw new NotFoundException('Order not found');
+    }
+    if (
+      lower.includes('authorization required') ||
+      lower.includes('assigned rider authorization')
+    ) {
+      throw new ForbiddenException(
+        'You are not authorized to confirm cash collection for this order.',
+      );
+    }
+    if (lower.includes('not cash_on_delivery')) {
+      throw new ConflictException('This order is not a Cash on Delivery order.');
+    }
+    if (lower.includes('cancelled cod order')) {
+      throw new ConflictException(
+        'Cancelled Cash on Delivery orders cannot be collected.',
+      );
+    }
+    if (
+      lower.includes('already paid without collection audit') ||
+      lower.includes('not eligible for cash collection')
+    ) {
+      throw new ConflictException('This COD order is not eligible for collection.');
+    }
+    if (lower.includes('order_confirm_cod_collection') || lower.includes('does not exist')) {
+      throw new ServiceUnavailableException(
+        'COD collection RPC is missing. Apply migration 20261155000000_cod_orders_payment_method.sql, then retry.',
+      );
+    }
+    throw new ServiceUnavailableException('Unable to confirm COD cash collection.');
+  }
+
   private normalizeListQuery(
     raw: ListAdminOrdersQueryDto,
   ): AdminOrderListQuery {
@@ -1458,6 +2656,7 @@ export class AdminService {
       busNumber: raw.busNumber?.trim() || undefined,
       status: raw.status,
       paymentStatus: raw.paymentStatus,
+      paymentMethod: raw.paymentMethod,
       from: raw.from,
       to: raw.to,
       unassigned: raw.unassigned === true ? true : undefined,
@@ -1803,7 +3002,7 @@ export class AdminService {
 
   /**
    * Batch-load which kitchen IDs have at least one available dish.
-   * One dishes query for the current page — not N+1, not cooks.has_menu.
+   * One dishes query for the current page â€” not N+1, not cooks.has_menu.
    */
   private async loadKitchenIdsWithAvailableDishes(
     client: SupabaseClient,
@@ -1857,6 +3056,10 @@ export class AdminService {
         cook.rating === null || cook.rating === undefined
           ? null
           : Number(cook.rating),
+      adminRating:
+        cook.admin_rating === null || cook.admin_rating === undefined
+          ? null
+          : Number(cook.admin_rating),
       reviewCount: Number(cook.review_count ?? 0),
       fromPrice:
         cook.from_price === null || cook.from_price === undefined
@@ -1864,6 +3067,13 @@ export class AdminService {
           : Number(cook.from_price),
       photoUrl: cook.photo_url,
       createdAt: row.created_at,
+      tagline: row.tagline ?? null,
+      description: cook.blurb ?? null,
+      foodCategories: Array.isArray(row.food_categories) ? row.food_categories : [],
+      availabilityStart: row.availability_start ?? null,
+      availabilityEnd: row.availability_end ?? null,
+      isActive: row.is_active === undefined || row.is_active === null ? true : Boolean(row.is_active),
+      archivedAt: row.archived_at ?? null,
     };
   }
 
@@ -1877,60 +3087,360 @@ export class AdminService {
     return `"${value.replace(/"/g, '\\"')}"`;
   }
 
-  /**
-   * Narrow cleanup after a failed create: only admin-uploads/* in kitchen-photos.
-   * Storage API only — does not touch DB table DELETE grants.
-   */
-  private async tryRemoveAdminUploadedKitchenPhoto(
+  private async requestKitchenPhotoUploadCleanupIntent(
     client: SupabaseClient,
-    photoUrl: string | null,
-  ): Promise<void> {
-    const storagePath = this.extractAdminUploadStoragePath(photoUrl);
-    if (!storagePath) return;
-    await this.tryRemoveAdminUploadedKitchenPhotoByPath(client, storagePath);
-  }
-
-  private extractAdminUploadStoragePath(photoUrl: string | null): string | null {
-    if (!photoUrl?.trim()) return null;
-    try {
-      const url = new URL(photoUrl.trim());
-      const marker = `/storage/v1/object/public/${KITCHEN_PHOTOS_BUCKET}/`;
-      const idx = url.pathname.indexOf(marker);
-      if (idx < 0) return null;
-      const objectPath = decodeURIComponent(
-        url.pathname.slice(idx + marker.length),
+    tokenHash: string,
+    adminId: string,
+  ): Promise<{
+    bucket: string;
+    storagePath: string;
+    alreadyCleaned: boolean;
+  }> {
+    const { data, error } = await client.rpc(
+      'admin_request_kitchen_photo_upload_cleanup',
+      { p_token_hash: tokenHash, p_admin_id: adminId },
+    );
+    if (error) {
+      this.throwKitchenPhotoUploadRpcError(error.message, 'cleanup');
+    }
+    const row = this.firstRpcRow<Record<string, unknown>>(data);
+    if (!row) {
+      throw new BadRequestException(
+        'Upload token is invalid, expired, not owned by this admin, or no longer available.',
       );
-      if (
-        !objectPath.startsWith(`${KITCHEN_PHOTO_UPLOAD_PREFIX}/`) ||
-        objectPath.includes('..') ||
-        objectPath.includes('\\')
-      ) {
-        return null;
-      }
-      return objectPath;
-    } catch {
-      return null;
     }
+    const bucket = String(row.bucket ?? KITCHEN_PHOTOS_BUCKET);
+    const storagePath = String(row.storagePath ?? row.storage_path ?? '');
+    const status = String(row.status ?? '');
+    if (
+      bucket !== KITCHEN_PHOTOS_BUCKET ||
+      !storagePath.startsWith(`${KITCHEN_PHOTO_UPLOAD_PREFIX}/`) ||
+      storagePath.includes('..') ||
+      storagePath.includes('\\')
+    ) {
+      throw new ServiceUnavailableException(
+        'Stored upload record is invalid and cannot be cleaned safely.',
+      );
+    }
+    return { bucket, storagePath, alreadyCleaned: status === 'cleaned' };
   }
 
-  private async tryRemoveAdminUploadedKitchenPhotoByPath(
+  private async deleteServerRecordedStorageObject(
     client: SupabaseClient,
+    bucket: string,
     storagePath: string,
-  ): Promise<void> {
+  ): Promise<{ cleaned: boolean; retryableError?: string }> {
     if (
+      bucket !== KITCHEN_PHOTOS_BUCKET ||
       !storagePath.startsWith(`${KITCHEN_PHOTO_UPLOAD_PREFIX}/`) ||
-      storagePath.includes('..')
+      storagePath.includes('..') ||
+      storagePath.includes('\\')
     ) {
-      return;
+      return {
+        cleaned: false,
+        retryableError:
+          'Refusing to delete outside the allowed temporary upload prefix.',
+      };
     }
-    const { error } = await client.storage
-      .from(KITCHEN_PHOTOS_BUCKET)
-      .remove([storagePath]);
+
+    const { data, error } = await client.storage.from(bucket).remove([storagePath]);
+    if (error) {
+      const message = error.message ?? 'Storage delete failed';
+      if (this.isStorageObjectAlreadyAbsentMessage(message)) {
+        return { cleaned: true };
+      }
+      this.logger.warn(
+        `Temporary kitchen photo cleanup failed for ${storagePath}: ${message}`,
+      );
+      return { cleaned: false, retryableError: message };
+    }
+
+    if (Array.isArray(data) && data.length === 0) {
+      return { cleaned: true };
+    }
+
+    return { cleaned: true };
+  }
+
+  private isStorageObjectAlreadyAbsentMessage(message: string): boolean {
+    const lower = message.toLowerCase();
+    return (
+      lower.includes('not found') ||
+      lower.includes('no such') ||
+      lower.includes('does not exist') ||
+      lower.includes('object not found') ||
+      lower.includes('404')
+    );
+  }
+
+  private async markKitchenPhotoUploadCleanupResult(
+    client: SupabaseClient,
+    tokenHash: string,
+    adminId: string,
+    cleaned: boolean,
+    errorMessage?: string,
+  ): Promise<void> {
+    const { error } = await client.rpc(
+      'admin_mark_kitchen_photo_upload_cleanup_result',
+      {
+        p_token_hash: tokenHash,
+        p_admin_id: adminId,
+        p_cleaned: cleaned,
+        p_error: errorMessage?.slice(0, 500) ?? null,
+      },
+    );
     if (error) {
       this.logger.warn(
-        `Admin kitchen photo cleanup skipped: ${error.message} path=${storagePath}`,
+        `Unable to record kitchen photo cleanup result: ${error.message}`,
       );
     }
+  }
+
+  private async attemptDurableKitchenPhotoCleanup(
+    client: SupabaseClient,
+    tokenHash: string,
+    adminId: string,
+    bucket: string,
+    storagePath: string,
+  ): Promise<{ cleaned: boolean }> {
+    const deletion = await this.deleteServerRecordedStorageObject(
+      client,
+      bucket,
+      storagePath,
+    );
+    await this.markKitchenPhotoUploadCleanupResult(
+      client,
+      tokenHash,
+      adminId,
+      deletion.cleaned,
+      deletion.retryableError,
+    );
+    return { cleaned: deletion.cleaned };
+  }
+
+  private async claimKitchenPhotoUploadForCreate(
+    client: SupabaseClient,
+    uploadToken: string,
+    adminId: string,
+  ): Promise<{
+    tokenHash: string;
+    adminId: string;
+    claimId: string;
+    bucket: string;
+    storagePath: string;
+    photoUrl: string;
+  }> {
+    const normalizedToken = normalizeKitchenPhotoUploadToken(uploadToken);
+    const tokenHash = hashKitchenPhotoUploadToken(normalizedToken);
+    const claimId = createKitchenPhotoUploadClaimId(tokenHash, adminId);
+    const { data, error } = await client.rpc('admin_claim_kitchen_photo_upload', {
+      p_token_hash: tokenHash,
+      p_admin_id: adminId,
+      p_claim_id: claimId,
+      p_claim_lease_seconds: KITCHEN_PHOTO_UPLOAD_CLAIM_LEASE_SECONDS,
+    });
+    if (error) {
+      this.throwKitchenPhotoUploadRpcError(error.message, 'claim');
+    }
+    const row = this.firstRpcRow<Record<string, unknown>>(data);
+    if (!row) {
+      throw new BadRequestException(
+        'Upload token is invalid, expired, not owned by this admin, or no longer available.',
+      );
+    }
+    const bucket = String(row.bucket ?? '');
+    const storagePath = String(row.storagePath ?? row.storage_path ?? '');
+    const photoUrl = String(row.photoUrl ?? row.photo_url ?? '');
+    const resolvedClaimId = String(row.claimId ?? row.claim_id ?? claimId);
+    if (
+      bucket !== KITCHEN_PHOTOS_BUCKET ||
+      !storagePath.startsWith(`${KITCHEN_PHOTO_UPLOAD_PREFIX}/`) ||
+      storagePath.includes('..') ||
+      storagePath.includes('\\') ||
+      !photoUrl
+    ) {
+      throw new ServiceUnavailableException(
+        'Stored upload record is invalid and cannot be used safely.',
+      );
+    }
+    return { tokenHash, adminId, claimId: resolvedClaimId, bucket, storagePath, photoUrl };
+  }
+
+  private async consumeClaimedKitchenPhotoUpload(
+    client: SupabaseClient,
+    tokenHash: string,
+    adminId: string,
+    claimId: string,
+    kitchenId: string | null,
+  ): Promise<void> {
+    const { data, error } = await client.rpc(
+      'admin_consume_kitchen_photo_upload',
+      {
+        p_token_hash: tokenHash,
+        p_admin_id: adminId,
+        p_claim_id: claimId,
+        p_kitchen_id: kitchenId,
+      },
+    );
+    if (error) {
+      this.logger.error(
+        `Failed to consume claimed kitchen photo upload: ${error.message}`,
+      );
+      throw new ServiceUnavailableException(
+        'Kitchen was created but photo ownership could not be finalized. Please contact support.',
+      );
+    }
+    if (!this.firstRpcRow(data)) {
+      this.logger.error(
+        'Failed to consume claimed kitchen photo upload: no row returned',
+      );
+      throw new ServiceUnavailableException(
+        'Kitchen was created but photo ownership could not be finalized. Please contact support.',
+      );
+    }
+  }
+
+  private async releaseClaimedKitchenPhotoUploadForCleanup(
+    client: SupabaseClient,
+    claim: { tokenHash: string; adminId: string; claimId: string },
+  ): Promise<void> {
+    const { error } = await client.rpc(
+      'admin_release_claimed_kitchen_photo_upload_for_cleanup',
+      {
+        p_token_hash: claim.tokenHash,
+        p_admin_id: claim.adminId,
+        p_claim_id: claim.claimId,
+      },
+    );
+    if (error) {
+      this.logger.warn(
+        `Failed to release claimed kitchen photo upload for cleanup: ${error.message}`,
+      );
+    }
+  }
+
+  private async recoverKitchenPhotoUploads(
+    client: SupabaseClient,
+  ): Promise<{
+    expiredActiveMovedToCleanupPending: number;
+    expiredClaimsMovedToCleanupPending: number;
+  }> {
+    const { data, error } = await client.rpc(
+      'admin_recover_kitchen_photo_uploads',
+      { p_limit: KITCHEN_PHOTO_UPLOAD_CLEANUP_BATCH_SIZE },
+    );
+    if (error) {
+      this.logger.warn(`Kitchen photo upload recovery failed: ${error.message}`);
+      return {
+        expiredActiveMovedToCleanupPending: 0,
+        expiredClaimsMovedToCleanupPending: 0,
+      };
+    }
+    const row = this.firstRpcRow<Record<string, unknown>>(data) ?? {};
+    return {
+      expiredActiveMovedToCleanupPending: Number(
+        row.expiredActiveMovedToCleanupPending ?? 0,
+      ),
+      expiredClaimsMovedToCleanupPending: Number(
+        row.expiredClaimsMovedToCleanupPending ?? 0,
+      ),
+    };
+  }
+
+  private async listPendingKitchenPhotoUploadCleanups(
+    client: SupabaseClient,
+  ): Promise<
+    Array<{
+      tokenHash: string;
+      adminId: string;
+      bucket: string;
+      storagePath: string;
+    }>
+  > {
+    const { data, error } = await client.rpc(
+      'admin_list_pending_kitchen_photo_upload_cleanups',
+      { p_limit: KITCHEN_PHOTO_UPLOAD_CLEANUP_BATCH_SIZE },
+    );
+    if (error) {
+      this.logger.error(
+        `Failed to list pending kitchen photo upload cleanups: ${error.message}`,
+      );
+      throw new ServiceUnavailableException(
+        'Unable to process pending photo cleanup requests.',
+      );
+    }
+    const rows = Array.isArray(data)
+      ? (data as Record<string, unknown>[])
+      : data && typeof data === 'object' && Array.isArray((data as any).items)
+        ? ((data as any).items as Record<string, unknown>[])
+        : [];
+    return rows
+      .map((row) => ({
+        tokenHash: String(row.tokenHash ?? row.token_hash ?? ''),
+        adminId: String(row.adminId ?? row.admin_id ?? ''),
+        bucket: String(row.bucket ?? ''),
+        storagePath: String(row.storagePath ?? row.storage_path ?? ''),
+      }))
+      .filter(
+        (row) =>
+          row.tokenHash &&
+          row.adminId &&
+          row.bucket === KITCHEN_PHOTOS_BUCKET &&
+          row.storagePath.startsWith(`${KITCHEN_PHOTO_UPLOAD_PREFIX}/`),
+      );
+  }
+
+  private async tryRemoveStorageObject(
+    client: SupabaseClient,
+    bucket: string,
+    storagePath: string,
+  ): Promise<void> {
+    try {
+      await this.deleteServerRecordedStorageObject(client, bucket, storagePath);
+    } catch (err) {
+      this.logger.warn(
+        `Best-effort storage removal failed for ${storagePath}: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  }
+
+  private firstRpcRow<T>(data: unknown): T | null {
+    if (Array.isArray(data)) {
+      return (data[0] as T | undefined) ?? null;
+    }
+    if (data && typeof data === 'object') {
+      return data as T;
+    }
+    return null;
+  }
+
+  private throwKitchenPhotoUploadRpcError(
+    message: string,
+    operation: string,
+  ): never {
+    const lower = message.toLowerCase();
+    if (
+      lower.includes('admin_id_mismatch') ||
+      lower.includes('token_hash_required') ||
+      lower.includes('admin_id_required') ||
+      lower.includes('claim_id_required') ||
+      lower.includes('bucket_required') ||
+      lower.includes('storage_path_required') ||
+      lower.includes('photo_url_required') ||
+      lower.includes('expires_at_required') ||
+      lower.includes('not owned')
+    ) {
+      throw new BadRequestException('Upload request is invalid.');
+    }
+    if (lower.includes('consumed')) {
+      throw new ConflictException('Upload token has already been used.');
+    }
+    this.logger.warn(
+      `Kitchen photo upload ${operation} RPC failed: ${message}`,
+    );
+    throw new BadRequestException(
+      'Upload token is invalid, expired, not owned by this admin, or no longer available.',
+    );
   }
 
   private toRangeStartIso(value: string): string {
@@ -1966,6 +3476,7 @@ export class AdminService {
       paymentStatus: row.payment_status as AdminOrderListItemDto['paymentStatus'],
       priority: computeOrderPriority(row.created_at, row.status, nowMs),
       paymentProvider: this.paymentProvider(row),
+      paymentMethod: this.paymentMethod(row),
       total: this.toNumber(row.total),
       currency: row.currency,
       collectorName: row.collector_name,
@@ -1993,6 +3504,10 @@ export class AdminService {
       paymentStatus: row.payment_status as AdminOrderDetailDto['paymentStatus'],
       priority: computeOrderPriority(row.created_at, row.status, nowMs),
       paymentProvider: this.paymentProvider(row),
+      paymentMethod: this.paymentMethod(row),
+      paymentCollectedAt: row.payment_collected_at ?? null,
+      paymentCollectedBy: row.payment_collected_by ?? null,
+      paymentCollectionSource: (row.payment_collection_source as 'rider' | 'admin' | null) ?? null,
       collectorName: row.collector_name,
       collectorPhone: row.collector_phone,
       collectionPoint: row.collection_point,
@@ -2069,6 +3584,11 @@ export class AdminService {
       return 'cashfree';
     }
     return null;
+  }
+
+  private paymentMethod(row: AdminOrderPaymentRefs): string | null {
+    const normalized = row.payment_method?.trim().toLowerCase();
+    return normalized ? normalized : null;
   }
 
   private toNumber(value: number | string | null | undefined): number {

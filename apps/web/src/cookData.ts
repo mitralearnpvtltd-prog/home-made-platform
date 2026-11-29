@@ -5,6 +5,7 @@ export type CookOffer = "meals-snacks" | "snacks";
 export type Cook = {
   id: string;
   name: string;
+  tagline?: string | null;
   blurb: string;
   offerLabel: string;
   offer: CookOffer;
@@ -13,7 +14,25 @@ export type Cook = {
   pickupLabel: string;
   photo: string;
   hasMenu: boolean;
+  foodCategories?: string[];
+  availabilityStart?: string | null;
+  availabilityEnd?: string | null;
 };
+
+export function getDistinctCookBlurb(cook: Pick<Cook, "tagline" | "blurb">): string | null {
+  const blurb = cook.blurb.trim();
+  if (!blurb || blurb.toLowerCase() === cook.tagline?.trim().toLowerCase()) {
+    return null;
+  }
+  return blurb;
+}
+
+export function getCookOfferLabel(cook: Pick<Cook, "offer" | "offerLabel">): string {
+  return (
+    cook.offerLabel.trim() ||
+    (cook.offer === "snacks" ? "Snacks only" : "Meals & homemade snacks")
+  );
+}
 
 export type MealCategory = "meals" | "breakfast" | "snacks";
 
@@ -27,6 +46,8 @@ export type Meal = {
   category: MealCategory;
   photo: string;
   pack?: string;
+  /** null/undefined = unknown (catalogue defaults handled by UI). */
+  isVegetarian?: boolean | null;
 };
 
 /** Listing data now comes from GET /api/v1/kitchens. Kept only as seed reference. */

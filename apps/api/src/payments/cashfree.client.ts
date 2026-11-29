@@ -223,7 +223,13 @@ export class CashfreeClient {
     }
   }
 
-  async fetchLatestPaymentId(cashfreeOrderId: string): Promise<string | null> {
+  async fetchLatestPaymentDetails(
+    cashfreeOrderId: string,
+  ): Promise<{
+    paymentId: string | null;
+    paymentGroup: string | null;
+    paymentMethodRaw: string | null;
+  }> {
     const { appId, secretKey } = this.getCredentials();
     try {
       const response = await fetch(
@@ -235,7 +241,7 @@ export class CashfreeClient {
       );
       const payload = await this.readJson(response);
       if (!response.ok) {
-        return null;
+        return { paymentId: null, paymentGroup: null, paymentMethodRaw: null };
       }
 
       const payments = Array.isArray(payload) ? payload : [];
@@ -246,15 +252,62 @@ export class CashfreeClient {
           String(
             (payment as { payment_status?: string }).payment_status ?? '',
           ).toUpperCase() === 'SUCCESS',
-      ) as { cf_payment_id?: string | number } | undefined;
-      const chosen =
-        success ??
-        (payments[0] as { cf_payment_id?: string | number } | undefined);
-      if (!chosen?.cf_payment_id) return null;
-      return String(chosen.cf_payment_id);
+      ) as Record<string, unknown> | undefined;
+      const chosen = (success ?? payments[0]) as
+        | Record<string, unknown>
+        | undefined;
+      if (!chosen) {
+        return { paymentId: null, paymentGroup: null, paymentMethodRaw: null };
+      }
+
+      const paymentId =
+        chosen.cf_payment_id != null ? String(chosen.cf_payment_id) : null;
+      const paymentGroup =
+        typeof chosen.payment_group === 'string' && chosen.payment_group.trim()
+          ? chosen.payment_group.trim().toLowerCase()
+          : null;
+
+      let paymentMethodRaw: string | null = null;
+      const pm = chosen.payment_method;
+      if (pm && typeof pm === 'object') {
+        // Cashfree may return { upi: { upi_id/channel }, card: {...}, netbanking: {...} }
+        const entries = Object.entries(pm as Record<string, unknown>);
+        for (const [key, value] of entries) {
+          if (value && typeof value === 'object') {
+            const record = value as Record<string, unknown>;
+            const channel =
+              typeof record.channel === 'string' ? record.channel : null;
+            const provider =
+              typeof record.netbanking_provider === 'string'
+                ? record.netbanking_provider
+                : typeof record.card_network === 'string'
+                  ? record.card_network
+                  : typeof record.upi_id === 'string'
+                    ? record.upi_id
+                    : null;
+            paymentMethodRaw = [key, channel, provider]
+              .filter((part): part is string => Boolean(part && part.trim()))
+              .join(':');
+            break;
+          }
+          if (typeof value === 'string' && value.trim()) {
+            paymentMethodRaw = `${key}:${value.trim()}`;
+            break;
+          }
+        }
+      } else if (typeof pm === 'string' && pm.trim()) {
+        paymentMethodRaw = pm.trim();
+      }
+
+      return { paymentId, paymentGroup, paymentMethodRaw };
     } catch {
-      return null;
+      return { paymentId: null, paymentGroup: null, paymentMethodRaw: null };
     }
+  }
+
+  async fetchLatestPaymentId(cashfreeOrderId: string): Promise<string | null> {
+    const details = await this.fetchLatestPaymentDetails(cashfreeOrderId);
+    return details.paymentId;
   }
 
   /**

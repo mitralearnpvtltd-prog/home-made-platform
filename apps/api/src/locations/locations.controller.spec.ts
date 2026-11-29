@@ -107,8 +107,18 @@ describe('LocationsController', () => {
 
   it('rejects a limit above the maximum', async () => {
     await expect(
-      parseQuery({ type: 'from_locality', q: 'kora', limit: '21' }),
+      parseQuery({ type: 'from_locality', q: 'kora', limit: '201' }),
     ).rejects.toBeInstanceOf(BadRequestException);
+  });
+
+  it('accepts the maximum catalogue limit', async () => {
+    const query = (await parseQuery({
+      type: 'from_locality',
+      q: 'kora',
+      limit: '200',
+    })) as SearchLocationsQueryDto;
+
+    expect(query.limit).toBe(200);
   });
 
   it('rejects a non-positive limit', async () => {

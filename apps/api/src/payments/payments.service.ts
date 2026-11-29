@@ -40,6 +40,11 @@ export class PaymentsService {
     const client = this.requireAdmin();
     const order = await this.loadOwnedOrder(client, userId, orderId);
 
+    if (order.payment_method === 'cash_on_delivery') {
+      throw new ConflictException(
+        'Cash on Delivery orders cannot use Cashfree payment sessions.',
+      );
+    }
     if (order.payment_status === 'paid') {
       throw new ConflictException('This order is already paid.');
     }
@@ -152,6 +157,12 @@ export class PaymentsService {
     const client = this.requireAdmin();
     const order = await this.loadOwnedOrder(client, userId, orderId);
 
+    if (order.payment_method === 'cash_on_delivery') {
+      throw new ConflictException(
+        'Cash on Delivery orders cannot be verified through Cashfree.',
+      );
+    }
+
     if (order.payment_status === 'paid') {
       return {
         orderId: order.id,
@@ -176,7 +187,9 @@ export class PaymentsService {
 
     const fetched = await this.cashfree.fetchOrder(order.cashfree_order_id);
     const mapped = this.mapCashfreeOrderStatus(fetched.orderStatus);
-    const paymentId = await this.cashfree.fetchLatestPaymentId(fetched.orderId);
+    const paymentDetails = await this.cashfree.fetchLatestPaymentDetails(
+      fetched.orderId,
+    );
 
     if (
       fetched.orderAmount != null &&
@@ -191,8 +204,10 @@ export class PaymentsService {
       orderId: order.id,
       paymentStatus: mapped,
       cashfreeOrderId: fetched.orderId,
-      cashfreePaymentId: paymentId,
+      cashfreePaymentId: paymentDetails.paymentId,
       cashfreeCfOrderId: fetched.cfOrderId,
+      cashfreePaymentGroup: paymentDetails.paymentGroup,
+      cashfreePaymentMethod: paymentDetails.paymentMethodRaw,
       expectedTotal: this.toNumber(order.total),
       expectedCurrency: order.currency || 'INR',
     });
@@ -304,6 +319,18 @@ export class PaymentsService {
     }
 
     const order = await this.loadOrderById(client, aahaaOrderId);
+    if (order.payment_method === 'cash_on_delivery') {
+      this.logger.warn(
+        `Cashfree webhook ignored for COD order ${aahaaOrderId}`,
+      );
+      return this.recordWebhookEvent(client, {
+        eventId,
+        eventType,
+        orderId: aahaaOrderId,
+        cashfreeOrderId,
+        payloadHash,
+      });
+    }
     if (
       orderAmount != null &&
       !this.amountsMatch(orderAmount, this.toNumber(order.total))
@@ -320,11 +347,16 @@ export class PaymentsService {
       });
     }
 
+    const paymentGroup = this.readString(paymentObj, ['payment_group', 'paymentGroup']);
+    const paymentMethodRaw = this.extractWebhookPaymentMethod(paymentObj);
+
     await this.applyPaymentResult({
       orderId: aahaaOrderId,
       paymentStatus: mapped,
       cashfreeOrderId,
       cashfreePaymentId: cfPaymentId,
+      cashfreePaymentGroup: paymentGroup,
+      cashfreePaymentMethod: paymentMethodRaw,
       expectedTotal: this.toNumber(order.total),
       expectedCurrency: orderCurrency || order.currency || 'INR',
     });
@@ -370,6 +402,8 @@ export class PaymentsService {
     cashfreeOrderId?: string | null;
     cashfreePaymentId?: string | null;
     cashfreeCfOrderId?: string | null;
+    cashfreePaymentGroup?: string | null;
+    cashfreePaymentMethod?: string | null;
     expectedTotal: number;
     expectedCurrency: string;
   }): Promise<{ paymentStatus: PaymentStatus; alreadyPaid: boolean }> {
@@ -382,6 +416,8 @@ export class PaymentsService {
       p_cashfree_cf_order_id: input.cashfreeCfOrderId ?? null,
       p_expected_total: input.expectedTotal,
       p_expected_currency: input.expectedCurrency,
+      p_cashfree_payment_group: input.cashfreePaymentGroup ?? null,
+      p_cashfree_payment_method: input.cashfreePaymentMethod ?? null,
     });
 
     if (error) {
@@ -420,6 +456,7 @@ export class PaymentsService {
         order_number,
         kitchen_id,
         payment_status,
+        payment_method,
         collector_name,
         collector_phone,
         total,
@@ -436,9 +473,13 @@ export class PaymentsService {
       .maybeSingle();
 
     if (error) {
-      if (/cashfree_order_id|column .* does not exist/i.test(error.message)) {
+      if (
+        /payment_method|cashfree_order_id|column .* does not exist/i.test(
+          error.message,
+        )
+      ) {
         throw new ServiceUnavailableException(
-          'Cashfree payment columns are missing. Apply migration 20261128000000_cashfree_payments.sql, then retry.',
+          'Order payment columns are missing. Apply migrations 20261128000000_cashfree_payments.sql and 20261155000000_cod_orders_payment_method.sql, then retry.',
         );
       }
       throw new ServiceUnavailableException('Unable to load order for payment');
@@ -562,13 +603,52 @@ export class PaymentsService {
       )
     ) {
       throw new ServiceUnavailableException(
-        'Cashfree payment RPCs are missing. Apply migration 20261128000000_cashfree_payments.sql, then retry.',
+        'Cashfree payment RPCs are missing or outdated. Apply migrations 20261128000000_cashfree_payments.sql and 20261155000000_cod_orders_payment_method.sql, then retry.',
       );
+    }
+    if (
+      /cash_on_delivery orders cannot/i.test(message)
+    ) {
+      throw new ConflictException(message);
     }
     if (/amount mismatch|currency mismatch|cashfree_order_id does not belong/i.test(message)) {
       throw new BadRequestException(message);
     }
     throw new ServiceUnavailableException(fallback);
+  }
+
+  private extractWebhookPaymentMethod(
+    paymentObj: Record<string, unknown>,
+  ): string | null {
+    const pm = paymentObj.payment_method;
+    if (pm && typeof pm === 'object') {
+      for (const [key, value] of Object.entries(
+        pm as Record<string, unknown>,
+      )) {
+        if (value && typeof value === 'object') {
+          const record = value as Record<string, unknown>;
+          const channel =
+            typeof record.channel === 'string' ? record.channel : null;
+          const provider =
+            typeof record.netbanking_provider === 'string'
+              ? record.netbanking_provider
+              : typeof record.card_network === 'string'
+                ? record.card_network
+                : typeof record.upi_id === 'string'
+                  ? record.upi_id
+                  : null;
+          const raw = [key, channel, provider]
+            .filter((part): part is string => Boolean(part && part.trim()))
+            .join(':');
+          if (raw) return raw;
+        }
+        if (typeof value === 'string' && value.trim()) {
+          return `${key}:${value.trim()}`;
+        }
+      }
+    }
+    if (typeof pm === 'string' && pm.trim()) return pm.trim();
+    return null;
   }
 
   private safeJsonParse(raw: string): unknown {

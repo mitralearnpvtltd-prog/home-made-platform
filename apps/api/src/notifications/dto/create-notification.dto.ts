@@ -8,8 +8,12 @@ import {
   MinLength,
 } from 'class-validator';
 import {
+  ADMIN_NOTIFICATION_CATEGORIES,
   NOTIFICATION_CATEGORIES,
+  NOTIFICATION_PRIORITIES,
+  type AdminNotificationCategory,
   type NotificationCategory,
+  type NotificationPriority,
 } from '../notifications.constants';
 
 function trimString({ value }: { value: unknown }): unknown {
@@ -19,6 +23,14 @@ function trimString({ value }: { value: unknown }): unknown {
 export class CreateNotificationDto {
   @IsIn(NOTIFICATION_CATEGORIES)
   category!: NotificationCategory;
+
+  @IsOptional()
+  @IsIn(ADMIN_NOTIFICATION_CATEGORIES)
+  adminCategory?: AdminNotificationCategory;
+
+  @IsOptional()
+  @IsIn(NOTIFICATION_PRIORITIES)
+  priority?: NotificationPriority;
 
   @Transform(trimString)
   @IsString()

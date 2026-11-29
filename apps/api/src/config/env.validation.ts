@@ -5,6 +5,7 @@ import {
   IsOptional,
   IsString,
   IsUrl,
+  Matches,
   Max,
   Min,
   ValidateIf,
@@ -29,6 +30,15 @@ class EnvironmentVariables {
   @IsOptional()
   @IsString()
   API_PREFIX?: string;
+
+  @IsOptional()
+  @IsString()
+  CUSTOMER_PERMISSION_ROLLOUT_CODES?: string;
+
+  @IsOptional()
+  @IsString()
+  @Matches(/^[a-z0-9][a-z0-9._-]{0,79}$/)
+  CUSTOMER_TERMS_VERSION?: string;
 
   @IsOptional()
   @IsString()

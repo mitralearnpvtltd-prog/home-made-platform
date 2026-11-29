@@ -1,6 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import * as a from "./assets/landing";
-import { ApiError, loginAccount, registerAccount, sendAuthOtp } from "./lib/api";
+import {
+  ApiError,
+  getCustomerTermsVersion,
+  loginAccount,
+  registerAccount,
+  sendAuthOtp,
+} from "./lib/api";
 import { clearAuthReturnPath, persistAuth } from "./lib/authSession";
 import { navigate, PATHS } from "./navigation";
 
@@ -37,6 +43,10 @@ export function AuthOverlay({
 }) {
   const [name, setName] = useState(() => sessionStorage.getItem("aahaa.register.name") ?? "");
   const [email, setEmail] = useState(() => sessionStorage.getItem("aahaa.register.email") ?? "");
+  const [termsAccepted, setTermsAccepted] = useState(false);
+  const [termsVersion, setTermsVersion] = useState<string | null>(null);
+  const [termsVersionError, setTermsVersionError] = useState("");
+  const [termsVersionRetry, setTermsVersionRetry] = useState(0);
   const [loginAttempted, setLoginAttempted] = useState(false);
   const [registerAttempted, setRegisterAttempted] = useState(false);
   const [otp, setOtp] = useState(emptyOtp);
@@ -58,6 +68,30 @@ export function AuthOverlay({
     mq.addEventListener("change", onViewport);
     return () => mq.removeEventListener("change", onViewport);
   }, []);
+
+  useEffect(() => {
+    if (!isRegisterFlow) return;
+
+    let active = true;
+    setTermsVersion(null);
+    setTermsVersionError("");
+    void getCustomerTermsVersion()
+      .then(({ termsVersion: currentVersion }) => {
+        if (active) setTermsVersion(currentVersion);
+      })
+      .catch((error: unknown) => {
+        if (!active) return;
+        setTermsVersionError(
+          error instanceof Error
+            ? error.message
+            : "Unable to load the current Terms and Conditions version.",
+        );
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [isRegisterFlow, termsVersionRetry]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -98,7 +132,8 @@ export function AuthOverlay({
   const phoneOk = phone.replace(/\D/g, "").length === 10;
   const loginOk = phoneOk;
   const emailOk = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim());
-  const registerOk = nameOk && phoneOk && emailOk;
+  const registerOk =
+    nameOk && phoneOk && emailOk && termsAccepted && termsVersion !== null;
 
   return (
     <div
@@ -279,6 +314,45 @@ export function AuthOverlay({
             </label>
             {registerAttempted && !emailOk ? <p className="lp-register-field-error">Enter a valid email address.</p> : null}
 
+            <label className="lp-register-terms-consent">
+              <input
+                type="checkbox"
+                required
+                checked={termsAccepted}
+                onChange={(event) => setTermsAccepted(event.target.checked)}
+              />
+              <span>I agree to the Terms and Conditions.</span>
+            </label>
+            <button
+              className="lp-register-terms-link"
+              type="button"
+              onClick={() => navigate(PATHS.terms)}
+            >
+              Read the Terms and Conditions
+            </button>
+            {registerAttempted && !termsAccepted ? (
+              <p className="lp-register-field-error" role="alert">
+                You must accept the Terms and Conditions to create an account.
+              </p>
+            ) : null}
+            {termsVersionError ? (
+              <p className="lp-register-field-error" role="alert">
+                Unable to verify the current Terms and Conditions.{" "}
+                <button
+                  className="lp-register-terms-link"
+                  type="button"
+                  onClick={() => setTermsVersionRetry((value) => value + 1)}
+                >
+                  Try again
+                </button>
+              </p>
+            ) : null}
+            {!termsVersion && !termsVersionError ? (
+              <p className="lp-login-hint" role="status">
+                Checking the current Terms and Conditions…
+              </p>
+            ) : null}
+
             <p className="lp-login-hint lp-register-desktop-hint">OTP will be sent only to your mobile number.</p>
             {sendError ? <p className="lp-register-field-error" role="alert">{sendError}</p> : null}
             <button className="lp-login-otp lp-register-submit" type="submit" disabled={sendBusy}>
@@ -286,16 +360,7 @@ export function AuthOverlay({
               <span className="lp-register-mobile-cta">{sendBusy ? "Sending…" : "Continue"}</span>
             </button>
             <p className="lp-login-legal lp-register-legal">
-              <span className="lp-register-desktop-only">
-                By continuing, you agree to our
-                <br />
-              </span>
-              <span className="lp-register-mobile-only">By creating an account, you agree to our </span>
-              <button type="button" onClick={() => navigate(PATHS.terms)}>
-                <span className="lp-register-desktop-only">Terms of service</span>
-                <span className="lp-register-mobile-only">Terms of Service</span>
-              </button>{" "}
-              and{" "}
+              Please review our{" "}
               <button type="button" onClick={() => navigate(PATHS.privacy)}>
                 <span className="lp-register-desktop-only">Privacy policy</span>
                 <span className="lp-register-mobile-only">Privacy Policy</span>
@@ -332,13 +397,23 @@ export function AuthOverlay({
                 try {
                   if (isRegisterOtp) {
                     if (!registerOk) {
-                      throw new Error("Enter your name, mobile number, and email before verifying.");
+                      throw new Error(
+                        termsVersionError ||
+                          "Complete the registration details and verify the current Terms and Conditions before continuing.",
+                      );
+                    }
+                    if (termsVersion === null) {
+                      throw new Error(
+                        "Unable to verify the current Terms and Conditions.",
+                      );
                     }
                     const result = await registerAccount({
                       fullName: name.trim(),
                       phone: phone.replace(/\D/g, "").slice(0, 10),
                       email: email.trim(),
                       otp: code,
+                      termsAccepted: true,
+                      termsVersion,
                     });
                     persistAuth(result);
                     sessionStorage.removeItem("aahaa.register.name");
