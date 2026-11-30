@@ -1424,6 +1424,8 @@ export type CreateAdminKitchenBody = {
   offerLabel?: string;
   offerType?: AdminCookOfferType;
   fromPrice?: number;
+  rating?: number;
+  reviewCount?: number;
   /** Server-issued upload token for a photo uploaded via /admin/kitchens/upload-photo. */
   photoUploadToken?: string;
   isVegetarian?: boolean | null;

@@ -37,6 +37,30 @@ describe('CreateAdminKitchenDto', () => {
     expect(errors.find((e) => e.property === 'photoUploadToken')).toBeUndefined();
   });
 
+  it('accepts a public rating and review count', async () => {
+    const errors = await validateDto({
+      kitchenName: "Asha's Kitchen",
+      chefName: 'Asha',
+      rating: '4.8',
+      reviewCount: '126',
+    });
+    expect(errors).toHaveLength(0);
+  });
+
+  it.each([
+    { rating: 5.1 },
+    { rating: 4.85 },
+    { reviewCount: -1 },
+    { reviewCount: 1.5 },
+  ])('rejects invalid public rating or review count: %o', async (values) => {
+    const errors = await validateDto({
+      kitchenName: "Asha's Kitchen",
+      chefName: 'Asha',
+      ...values,
+    });
+    expect(errors.length).toBeGreaterThan(0);
+  });
+
   it('rejects negative fromPrice', async () => {
     const errors = await validateDto({
       kitchenName: "Asha's Kitchen",

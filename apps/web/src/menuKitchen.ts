@@ -140,7 +140,8 @@ export function kitchenRatingDesk(kitchen: MenuKitchen) {
 
 export function kitchenRatingMobile(kitchen: MenuKitchen) {
   if (kitchen.rating === null) return "No reviews yet";
-  const countLabel = kitchen.reviewCount >= 120 ? "120+" : String(kitchen.reviewCount);
+  if (kitchen.reviewCount >= 120) return `${kitchen.rating} 120`;
+  const countLabel = String(kitchen.reviewCount);
   return `${kitchen.rating} ( ${countLabel} )`;
 }
 

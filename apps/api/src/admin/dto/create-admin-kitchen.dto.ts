@@ -6,10 +6,12 @@ import {
   IsArray,
   IsBoolean,
   IsIn,
+  IsInt,
   IsNumber,
   IsOptional,
   IsString,
   Matches,
+  Max,
   MaxLength,
   Min,
   MinLength,
@@ -174,6 +176,20 @@ export class CreateAdminKitchenDto {
   @IsNumber({ maxDecimalPlaces: 2 })
   @Min(0)
   fromPrice?: number;
+
+  @IsOptional()
+  @Transform(({ value }) => optionalNumber(value))
+  @IsNumber({ maxDecimalPlaces: 1 })
+  @Min(0)
+  @Max(5)
+  rating?: number;
+
+  @IsOptional()
+  @Transform(({ value }) => optionalNumber(value))
+  @IsInt()
+  @Min(0)
+  @Max(2_147_483_647)
+  reviewCount?: number;
 
   @IsOptional()
   @Transform(({ value }) => optionalBoolean(value))

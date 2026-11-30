@@ -54,12 +54,13 @@
 
 .ck-smile {
   position: absolute;
-  left: 0;
-  right: 0;
-  bottom: -16px;
-  width: auto;
+  left: 13%;
+  right: auto;
+  bottom: -10px;
+  width: 51%;
   height: 13px;
   pointer-events: none;
+  transform: translateX(4px);
 }
 
 .ck-nav {
@@ -98,6 +99,40 @@
 .ck-cart {
   position: relative;
   color: #290600;
+}
+
+@media (min-width: 768px) {
+  .ck-page--profile > .ck-header .ck-m-back {
+    display: grid;
+    place-items: center;
+    width: 22px;
+    height: 22px;
+    flex: none;
+    border: 0;
+    background: transparent;
+    padding: 0;
+    cursor: pointer;
+  }
+
+  .ck-page--profile > .ck-header .ck-m-back > svg {
+    width: 18px;
+    height: 18px;
+  }
+
+}
+
+@media (min-width: 768px) {
+  .ck-page--menu:not(.ck-page--meal) .ck-header-tools .ck-cart {
+    display: none;
+  }
+
+  .ck-page--confirm-pickup .ck-header-tools .ck-cart {
+    display: none;
+  }
+
+  .ck-checkout-crumbs--pickup > :nth-child(-n + 4) {
+    display: none;
+  }
 }
 
 .ck-cart em {
@@ -2952,6 +2987,112 @@
   line-height: 1.4;
 }
 
+.ck-menu-collector {
+  display: grid;
+  gap: 8px;
+  padding: 14px;
+  border-radius: 14px;
+  background: #fff;
+  box-shadow: 0 8px 24px rgb(41 6 0 / 6%);
+}
+
+.ck-menu-collector--mobile {
+  display: none;
+}
+
+.ck-menu-collector h3 {
+  margin: 0;
+  color: #3a160f;
+  font-size: 13px;
+}
+
+.ck-menu-collector-options,
+.ck-menu-collector-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.ck-menu-collector-options label {
+  display: flex;
+  min-height: 34px;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 9px;
+  border: 1px solid #f0d9d2;
+  border-radius: 8px;
+  color: #5b332b;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.ck-menu-collector-options label.is-selected {
+  border-color: #ff4b2b;
+  background: #fff3ec;
+  color: #d8391d;
+  font-weight: 600;
+}
+
+.ck-menu-collector-options input[type="radio"] {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  margin: 0;
+  accent-color: #ff4b2b;
+}
+
+.ck-menu-collector-details,
+.ck-menu-collector-fields {
+  font-size: 11px;
+}
+
+.ck-menu-collector-details {
+  display: grid;
+  gap: 6px;
+}
+
+.ck-menu-collector-details p {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 0;
+  color: #806f6c;
+}
+
+.ck-menu-collector-details strong {
+  overflow: hidden;
+  color: #290600;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ck-menu-collector-error {
+  color: #b42318 !important;
+}
+
+.ck-menu-collector-fields label {
+  display: grid;
+  min-width: 0;
+  gap: 4px;
+  color: #806f6c;
+  font-size: 10px;
+}
+
+.ck-menu-collector-fields input {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  height: 34px;
+  padding: 0 8px;
+  border: 1px solid #ece4de;
+  border-radius: 7px;
+  background: #fff;
+  color: #290600;
+  font: inherit;
+  font-size: 12px;
+}
+
 .ck-bag .ck-continue {
   width: 100%;
   height: 48px;
@@ -4547,6 +4688,13 @@
     display: none;
   }
 
+  .ck-page--menu .ck-menu-collector--mobile {
+    display: grid;
+    margin: 8px 2px 12px;
+    padding: 12px;
+    border-radius: 12px;
+  }
+
   .ck-wordmark,
   .ck-footer-mark {
     font-size: 22px;
@@ -4806,8 +4954,9 @@
   /* Keep pickup-stop stat chips visible so the green veg leaf shows on mobile too */
   .ck-stats {
     display: flex;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
     gap: 6px;
+    width: calc(100% + 96px);
     margin-top: 8px;
   }
 
@@ -4818,6 +4967,7 @@
     border-radius: 999px;
     font-size: 11px;
     line-height: 1.2;
+    white-space: nowrap;
   }
 
   .ck-stats svg {
@@ -5074,6 +5224,17 @@
       padding-left: 10px;
     }
 
+    .ck-mobile-faqs-tabs > button {
+      gap: 3px;
+      padding: 0 4px;
+      font-size: 9px;
+    }
+
+    .ck-mobile-faqs-tabs > button > svg {
+      width: 12px;
+      height: 12px;
+    }
+
     .ck-header {
       min-height: 52px;
       padding-top: 10px;
@@ -5094,6 +5255,10 @@
     .ck-banner-art {
       width: 76px;
       height: 60px;
+    }
+
+    .ck-stats {
+      width: calc(100% + 84px);
     }
 
     .ck-stats span {
@@ -7988,6 +8153,14 @@
 }
 
 @media (max-width: 767px) {
+  .ck-desktop-profile-back {
+    display: none !important;
+  }
+
+  .ck-page--profile-home .ck-header .ck-m-back {
+    display: none;
+  }
+
   .ck-page--checkout {
     padding-bottom: 20px;
   }
@@ -8179,6 +8352,51 @@
   border: 1px solid #f0eeec;
   border-radius: 12px;
   background: linear-gradient(180deg, #fffaf6 0%, #fff 100%);
+}
+
+.ck-cashfree-pay-card > .ck-payment-method-options {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.ck-cashfree-pay-card .ck-payment-method-option {
+  display: flex;
+  min-width: 0;
+  min-height: 48px;
+  align-items: center;
+  gap: 9px;
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid #e1e1e3;
+  border-radius: 9px;
+  background: #fff;
+  color: #3a160f;
+  cursor: pointer;
+}
+
+.ck-cashfree-pay-card .ck-payment-method-option.is-selected {
+  border-color: #ff4b2b;
+  background: #fff4ea;
+}
+
+.ck-cashfree-pay-card .ck-payment-method-option input {
+  flex: none;
+  margin: 0;
+  accent-color: #ff4b2b;
+}
+
+.ck-cashfree-pay-card .ck-payment-method-option > span {
+  min-width: 0;
+}
+
+.ck-cashfree-pay-card .ck-payment-method-option strong {
+  font-size: 13px;
+  font-weight: 600;
 }
 
 .ck-cashfree-pay-card > strong {
@@ -11056,8 +11274,38 @@
   }
 }
 
+.ck-mobile-complete-generated-time {
+  display: none;
+}
+
 @media print {
+  @page {
+    margin: 0;
+  }
+
+  .ck-mobile-complete-pickup-time {
+    display: none !important;
+  }
+
+  .ck-mobile-complete-generated-time {
+    display: inline !important;
+  }
+
+  .ck-page--checkout:has(.ck-mobile-order-complete) > .ck-order-summary-main {
+    box-sizing: border-box;
+    padding: 8mm !important;
+    background: #fff;
+  }
+
+  .ck-mobile-complete-status,
+  .ck-mobile-complete-track,
+  .ck-order-status,
+  .ck-order-track-button {
+    display: none !important;
+  }
+
   .ck-order-actions,
+  .ck-mobile-complete-actions,
   .ck-header,
   .ck-journey,
   .ck-footer {
@@ -11074,6 +11322,12 @@
 .ck-page--profile > .ck-header {
   padding: 10px 24px;
   border-bottom: 1px solid #efeeeb;
+}
+
+@media (min-width: 768px) {
+  .ck-page--profile > .ck-header {
+    padding-bottom: 15px;
+  }
 }
 
 .ck-page--profile > .ck-header .ck-avatar {
@@ -12125,6 +12379,12 @@
   font-size: 11px;
   text-decoration: underline;
   cursor: pointer;
+}
+
+@media (min-width: 768px) {
+  .ck-notifications-desktop .ck-notification-link {
+    display: none;
+  }
 }
 
 .ck-notification-time-mobile {
@@ -14886,19 +15146,19 @@
     display: grid;
     width: 100%;
     max-width: 440px;
-    gap: 9px;
+    gap: 12px;
     align-content: start;
     margin: 0 auto;
-    padding: 0 14px 82px;
+    padding: 8px 14px 82px;
   }
 
   .ck-mobile-invoice-header {
     display: grid;
-    min-height: 58px;
+    min-height: 66px;
     grid-template-columns: 24px minmax(0, 1fr) 32px;
     grid-template-rows: 28px 24px;
     column-gap: 7px;
-    row-gap: 6px;
+    row-gap: 10px;
     align-items: center;
   }
 
@@ -15121,7 +15381,7 @@
 
   .ck-mobile-invoice-pickup {
     display: grid;
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: 1fr;
     padding: 7px 0;
     border-bottom: 1px solid #f0eeec;
   }
@@ -15131,11 +15391,6 @@
     grid-template-columns: 20px 1fr;
     column-gap: 6px;
     align-items: center;
-  }
-
-  .ck-mobile-invoice-pickup > span + span {
-    padding-left: 8px;
-    border-left: 1px solid #f0eeec;
   }
 
   .ck-mobile-invoice-pickup svg {
@@ -15622,8 +15877,8 @@
 
   .ck-mobile-faqs-tabs {
     display: flex;
-    gap: 8px;
-    overflow-x: auto;
+    gap: 4px;
+    overflow-x: hidden;
     padding-bottom: 2px;
     scrollbar-width: none;
   }
@@ -15637,22 +15892,22 @@
     flex: none;
     min-height: 36px;
     align-items: center;
-    gap: 6px;
-    padding: 0 14px;
+    gap: 4px;
+    padding: 0 6px;
     border: 1px solid #ece4de;
     border-radius: 99px;
     background: #fff;
     color: #5a1026;
     font: inherit;
-    font-size: 12px;
+    font-size: 10px;
     font-weight: 600;
     white-space: nowrap;
     cursor: pointer;
   }
 
   .ck-mobile-faqs-tabs > button > svg {
-    width: 16px;
-    height: 16px;
+    width: 14px;
+    height: 14px;
     color: #ff4b2b;
     fill: none;
     stroke: currentColor;
@@ -18232,6 +18487,10 @@
 
   .ck-mobile-notifications .ck-notification-copy {
     padding-top: 1px;
+  }
+
+  .ck-mobile-notifications .ck-notification-link {
+    display: none;
   }
 
   .ck-mobile-notifications .ck-notification-copy > strong,

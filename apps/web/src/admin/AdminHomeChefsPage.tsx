@@ -63,6 +63,8 @@ type CreateChefForm = {
   tagline: string;
   description: string;
   fromPrice: string;
+  rating: string;
+  reviewCount: string;
   isVegetarian: "" | "true" | "false";
   foodCategories: string[];
   availabilityStart: string;
@@ -97,6 +99,8 @@ const EMPTY_CREATE: CreateChefForm = {
   tagline: "",
   description: "",
   fromPrice: "",
+  rating: "",
+  reviewCount: "",
   isVegetarian: "",
   foodCategories: [],
   availabilityStart: "",
@@ -1040,6 +1044,29 @@ export default function AdminHomeChefsPage({
       }
     }
 
+    let rating: number | undefined;
+    if (createForm.rating.trim()) {
+      rating = Number(createForm.rating);
+      if (
+        !Number.isFinite(rating) ||
+        rating < 0 ||
+        rating > 5 ||
+        Math.round(rating * 10) !== rating * 10
+      ) {
+        setCreateError("Rating must be between 0 and 5 with at most one decimal place.");
+        return;
+      }
+    }
+
+    let reviewCount: number | undefined;
+    if (createForm.reviewCount.trim()) {
+      reviewCount = Number(createForm.reviewCount);
+      if (!Number.isInteger(reviewCount) || reviewCount < 0) {
+        setCreateError("Review count must be a non-negative whole number.");
+        return;
+      }
+    }
+
     const hasStart = createForm.availabilityStart.trim().length > 0;
     const hasEnd = createForm.availabilityEnd.trim().length > 0;
     if (hasStart !== hasEnd) {
@@ -1099,6 +1126,8 @@ export default function AdminHomeChefsPage({
         tagline: createForm.tagline.trim() || undefined,
         description: createForm.description.trim() || undefined,
         fromPrice,
+        rating,
+        reviewCount,
         photoUploadToken: tokenAtSubmit || undefined,
         isVegetarian:
           createForm.isVegetarian === ""
@@ -1754,6 +1783,42 @@ export default function AdminHomeChefsPage({
                     setCreateForm((prev) => ({ ...prev, availabilityEnd }))
                   }
                 />
+              </div>
+
+              <div className="ad-support__create-row">
+                <label>
+                  <span>Rating (optional)</span>
+                  <input
+                    type="number"
+                    min="0"
+                    max="5"
+                    step="0.1"
+                    value={createForm.rating}
+                    placeholder="e.g. 4.8"
+                    onChange={(event) =>
+                      setCreateForm((prev) => ({
+                        ...prev,
+                        rating: event.target.value,
+                      }))
+                    }
+                  />
+                </label>
+                <label>
+                  <span>Review count (optional)</span>
+                  <input
+                    type="number"
+                    min="0"
+                    step="1"
+                    value={createForm.reviewCount}
+                    placeholder="e.g. 126"
+                    onChange={(event) =>
+                      setCreateForm((prev) => ({
+                        ...prev,
+                        reviewCount: event.target.value,
+                      }))
+                    }
+                  />
+                </label>
               </div>
 
               <div className="ad-chefs__photo-upload">

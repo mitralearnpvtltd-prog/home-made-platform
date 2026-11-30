@@ -5,6 +5,11 @@ import { mapKitchenDishToMeal } from "./lib/kitchenDishMapping";
 
 export type KitchenMenuLoadState = "loading" | "ready" | "error";
 
+export type CustomerKitchenMenuCounts = {
+  meals: number;
+  snacks: number;
+};
+
 export type CustomerKitchenLookup<T> =
   | { kind: "active"; kitchen: T }
   | { kind: "missing" }
@@ -44,6 +49,24 @@ export async function loadCustomerKitchenMeals(
   return dishes
     .filter((dish) => dish.isAvailable)
     .map((dish) => mapKitchenDishToMeal(dish, fallbackPhoto));
+}
+
+export async function countCustomerKitchenMenuItems(
+  kitchenIds: readonly string[],
+  fallbackPhoto: string,
+  signal?: AbortSignal,
+): Promise<CustomerKitchenMenuCounts> {
+  const menus = await Promise.all(
+    kitchenIds.map((kitchenId) => loadCustomerKitchenMeals(kitchenId, fallbackPhoto, signal)),
+  );
+  return menus.flat().reduce<CustomerKitchenMenuCounts>(
+    (counts, meal) => {
+      if (meal.category === "snacks") counts.snacks += 1;
+      else counts.meals += 1;
+      return counts;
+    },
+    { meals: 0, snacks: 0 },
+  );
 }
 
 export async function loadCustomerKitchenMeal(

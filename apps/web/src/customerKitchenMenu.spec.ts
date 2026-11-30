@@ -8,6 +8,7 @@ import {
 } from "./lib/api";
 import { getKitchenMeals, KITCHEN_IDS } from "./kitchenMenus";
 import {
+  countCustomerKitchenMenuItems,
   customerMealCartPayload,
   KitchenMenuStatus,
   loadCustomerKitchenMeal,
@@ -106,6 +107,36 @@ describe("customer Home Chef dynamic menu", () => {
       reviews: 0,
     });
     expect(meals.some((meal) => meal.id === "hidden-dish")).toBe(false);
+  });
+
+  it("counts available meals and snacks across every kitchen menu", async () => {
+    listDishesMock.mockImplementation(async (kitchenId) => [
+      dish({
+        id: `${kitchenId}-meal`,
+        kitchenId,
+        categoryCode: "meals",
+      }),
+      dish({
+        id: `${kitchenId}-breakfast`,
+        kitchenId,
+        categoryCode: "breakfast",
+      }),
+      dish({
+        id: `${kitchenId}-snack`,
+        kitchenId,
+        categoryCode: "snacks",
+      }),
+      dish({
+        id: `${kitchenId}-unavailable`,
+        kitchenId,
+        categoryCode: "snacks",
+        isAvailable: false,
+      }),
+    ]);
+
+    await expect(
+      countCustomerKitchenMenuItems(["kitchen-one", "kitchen-two"], "kitchen.jpg"),
+    ).resolves.toEqual({ meals: 4, snacks: 2 });
   });
 
   it("keeps all four catalogue menus static and does not request dynamic dishes", async () => {

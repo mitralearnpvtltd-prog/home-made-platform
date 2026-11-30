@@ -563,6 +563,32 @@ describe('AdminService.createKitchen', () => {
     expect(result.photoUrl).toBeNull();
   });
 
+  it('creates a kitchen with its public rating and review count', async () => {
+    const mock = createRpcMockClient({
+      data: { ...successPayload, rating: 4.8, reviewCount: 126 },
+    });
+    const service = new AdminService(mock.client as never);
+
+    const result = await service.createKitchen({
+      kitchenName: "Asha's Kitchen",
+      chefName: 'Asha',
+      rating: 4.8,
+      reviewCount: 126,
+    });
+
+    expect(mock.client.rpc).toHaveBeenCalledWith(
+      'admin_create_home_chef_with_review_summary',
+      expect.objectContaining({
+        p_kitchen_name: "Asha's Kitchen",
+        p_chef_name: 'Asha',
+        p_rating: 4.8,
+        p_review_count: 126,
+      }),
+    );
+    expect(result.rating).toBe(4.8);
+    expect(result.reviewCount).toBe(126);
+  });
+
   it('rejects client-supplied photoUrl in the admin create flow', async () => {
     const photoUrl =
       'https://fdbdlwwangidgwydhhcq.supabase.co/storage/v1/object/public/kitchen-photos/admin-uploads/abcd.jpg';
@@ -934,6 +960,79 @@ describe('AdminService.createKitchen', () => {
       }),
     );
     expect(call![1] as Record<string, unknown>).not.toHaveProperty('p_description');
+  });
+
+  it('uses the migration RPC signature for kitchen photo with meals and review summary', async () => {
+    const kitchenToken = 'abcdefghijklmnopqrstuvwxyzABCDEF0123456789_-';
+    const kitchenTokenHash = hashKitchenPhotoUploadToken(kitchenToken);
+    const kitchenClaimId = createKitchenPhotoUploadClaimId(
+      kitchenTokenHash,
+      'admin-1',
+    );
+    const rpcName =
+      'admin_create_home_chef_with_photo_claim_with_meals_review_summa';
+    const mock = createRpcMockClient({
+      rpcImpl: (name: string) => {
+        if (name === rpcName) {
+          return {
+            data: { ...successPayload, hasMenu: true, rating: 4.8, reviewCount: 126 },
+            error: null,
+          };
+        }
+        return { data: successPayload, error: null };
+      },
+    });
+    const service = new AdminService(mock.client as never);
+
+    await service.createKitchen(
+      {
+        kitchenName: "Asha's Kitchen",
+        chefName: 'Asha',
+        photoUploadToken: kitchenToken,
+        rating: 4.8,
+        reviewCount: 126,
+        meals: [
+          {
+            name: 'Poori',
+            price: 70,
+            categoryCode: 'breakfast',
+            isVegetarian: true,
+          },
+        ],
+      } as any,
+      'admin-1',
+    );
+
+    expect(mock.client.rpc).toHaveBeenCalledWith(rpcName, {
+      p_token_hash: kitchenTokenHash,
+      p_admin_id: 'admin-1',
+      p_claim_id: kitchenClaimId,
+      p_kitchen_name: "Asha's Kitchen",
+      p_chef_name: 'Asha',
+      p_tagline: null,
+      p_blurb: null,
+      p_offer_label: null,
+      p_offer_type: null,
+      p_from_price: null,
+      p_photo_url: null,
+      p_is_vegetarian: null,
+      p_food_categories: null,
+      p_availability_start: null,
+      p_availability_end: null,
+      p_meals: [
+        {
+          name: 'Poori',
+          description: null,
+          price: 70,
+          categoryCode: 'breakfast',
+          isVegetarian: true,
+          photoTokenHash: null,
+          photoClaimId: null,
+        },
+      ],
+      p_rating: 4.8,
+      p_review_count: 126,
+    });
   });
 
   it('rejects client-supplied meal photo URLs before RPC', async () => {

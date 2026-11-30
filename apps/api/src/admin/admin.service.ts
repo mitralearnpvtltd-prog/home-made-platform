@@ -696,6 +696,36 @@ export class AdminService {
         'Client-supplied photo URLs are not allowed.',
       );
     }
+    if (
+      body.rating !== undefined &&
+      body.rating !== null &&
+      (!Number.isFinite(body.rating) ||
+        body.rating < 0 ||
+        body.rating > 5 ||
+        Math.round(body.rating * 10) !== body.rating * 10)
+    ) {
+      throw new BadRequestException(
+        'Rating must be between 0 and 5 with at most one decimal place.',
+      );
+    }
+    if (
+      body.reviewCount !== undefined &&
+      body.reviewCount !== null &&
+      (!Number.isInteger(body.reviewCount) ||
+        body.reviewCount < 0 ||
+        body.reviewCount > 2_147_483_647)
+    ) {
+      throw new BadRequestException(
+        'Review count must be a non-negative whole number.',
+      );
+    }
+    const hasReviewSummary =
+      (body.rating !== undefined && body.rating !== null) ||
+      (body.reviewCount !== undefined && body.reviewCount !== null);
+    const reviewSummaryArgs = {
+      p_rating: body.rating ?? null,
+      p_review_count: body.reviewCount ?? 0,
+    };
 
     const description =
       (typeof body.description === 'string' && body.description.trim()
@@ -811,9 +841,19 @@ export class AdminService {
           p_food_categories: foodCategories.length > 0 ? foodCategories : null,
           p_availability_start: availabilityStart,
           p_availability_end: availabilityEnd,
+          ...(hasReviewSummary ? reviewSummaryArgs : {}),
         };
-        let { data, error } = await client.rpc('admin_create_home_chef', rpcArgs);
-        if (error && this.isMissingKitchenWorkflowRpcArgError(error.message)) {
+        let { data, error } = await client.rpc(
+          hasReviewSummary
+            ? 'admin_create_home_chef_with_review_summary'
+            : 'admin_create_home_chef',
+          rpcArgs,
+        );
+        if (
+          !hasReviewSummary &&
+          error &&
+          this.isMissingKitchenWorkflowRpcArgError(error.message)
+        ) {
           const legacy = await client.rpc('admin_create_home_chef', {
             p_kitchen_name: kitchenName,
             p_chef_name: chefName,
@@ -832,7 +872,12 @@ export class AdminService {
           data = legacy.data;
           error = legacy.error;
         }
-        if (error) this.mapCreateHomeChefError(error.message);
+        if (error) {
+          if (hasReviewSummary) {
+            this.mapCreateHomeChefReviewSummaryError(error.message);
+          }
+          this.mapCreateHomeChefError(error.message);
+        }
         if (!data || typeof data !== 'object') {
           throw new ServiceUnavailableException('Unable to create home chef.');
         }
@@ -849,7 +894,9 @@ export class AdminService {
         let rpcError: { message: string } | null = null;
         try {
           const { data, error } = await client.rpc(
-            'admin_create_home_chef_with_meal_photo_claims',
+            hasReviewSummary
+              ? 'admin_create_home_chef_with_meal_photo_claims_review_summary'
+              : 'admin_create_home_chef_with_meal_photo_claims',
             {
               p_admin_id: adminId,
               p_kitchen_name: kitchenName,
@@ -868,6 +915,7 @@ export class AdminService {
               p_availability_start: availabilityStart,
               p_availability_end: availabilityEnd,
               p_meals: mealPayloads,
+              ...(hasReviewSummary ? reviewSummaryArgs : {}),
             },
           );
           rpcResult = data;
@@ -878,6 +926,9 @@ export class AdminService {
         }
         if (rpcError) {
           await this.cleanupMealPhotoClaimsAfterFailure(client, mealPayloads, adminId!);
+          if (hasReviewSummary) {
+            this.mapCreateHomeChefReviewSummaryError(rpcError.message);
+          }
           this.mapAtomicCreateWithPhotoError(rpcError.message);
         }
         if (!rpcResult || typeof rpcResult !== 'object') {
@@ -891,26 +942,37 @@ export class AdminService {
         );
       }
 
-      const { data, error } = await client.rpc('admin_create_home_chef_with_meals', {
-        p_kitchen_name: kitchenName,
-        p_chef_name: chefName,
-        p_tagline: body.tagline?.trim() || null,
-        p_blurb: description,
-        p_offer_label: body.offerLabel?.trim() || null,
-        p_offer_type: body.offerType ?? null,
-        p_from_price:
-          body.fromPrice === undefined || body.fromPrice === null
-            ? null
-            : body.fromPrice,
-        p_photo_url: null,
-        p_is_vegetarian:
-          body.isVegetarian === undefined ? null : body.isVegetarian,
-        p_food_categories: foodCategories.length > 0 ? foodCategories : null,
-        p_availability_start: availabilityStart,
-        p_availability_end: availabilityEnd,
-        p_meals: mealPayloads,
-      });
-      if (error) this.mapCreateHomeChefError(error.message);
+      const { data, error } = await client.rpc(
+        hasReviewSummary
+          ? 'admin_create_home_chef_with_meals_review_summary'
+          : 'admin_create_home_chef_with_meals',
+        {
+          p_kitchen_name: kitchenName,
+          p_chef_name: chefName,
+          p_tagline: body.tagline?.trim() || null,
+          p_blurb: description,
+          p_offer_label: body.offerLabel?.trim() || null,
+          p_offer_type: body.offerType ?? null,
+          p_from_price:
+            body.fromPrice === undefined || body.fromPrice === null
+              ? null
+              : body.fromPrice,
+          p_photo_url: null,
+          p_is_vegetarian:
+            body.isVegetarian === undefined ? null : body.isVegetarian,
+          p_food_categories: foodCategories.length > 0 ? foodCategories : null,
+          p_availability_start: availabilityStart,
+          p_availability_end: availabilityEnd,
+          p_meals: mealPayloads,
+          ...(hasReviewSummary ? reviewSummaryArgs : {}),
+        },
+      );
+      if (error) {
+        if (hasReviewSummary) {
+          this.mapCreateHomeChefReviewSummaryError(error.message);
+        }
+        this.mapCreateHomeChefError(error.message);
+      }
       if (!data || typeof data !== 'object') {
         throw new ServiceUnavailableException('Unable to create home chef.');
       }
@@ -934,7 +996,9 @@ export class AdminService {
     try {
       if (mealPayloads.length > 0) {
         const { data, error } = await client.rpc(
-          'admin_create_home_chef_with_photo_claim_with_meals',
+          hasReviewSummary
+            ? 'admin_create_home_chef_with_photo_claim_with_meals_review_summa'
+            : 'admin_create_home_chef_with_photo_claim_with_meals',
           {
             p_token_hash: tokenHash,
             p_admin_id: adminId,
@@ -956,6 +1020,7 @@ export class AdminService {
             p_availability_start: availabilityStart,
             p_availability_end: availabilityEnd,
             p_meals: mealPayloads,
+            ...(hasReviewSummary ? reviewSummaryArgs : {}),
           },
         );
         rpcResult = data;
@@ -981,12 +1046,19 @@ export class AdminService {
           p_food_categories: foodCategories.length > 0 ? foodCategories : null,
           p_availability_start: availabilityStart,
           p_availability_end: availabilityEnd,
+          ...(hasReviewSummary ? reviewSummaryArgs : {}),
         };
         let { data, error } = await client.rpc(
-          'admin_create_home_chef_with_photo_claim',
+          hasReviewSummary
+            ? 'admin_create_home_chef_with_photo_claim_review_summary'
+            : 'admin_create_home_chef_with_photo_claim',
           rpcArgs,
         );
-        if (error && this.isMissingKitchenWorkflowRpcArgError(error.message)) {
+        if (
+          !hasReviewSummary &&
+          error &&
+          this.isMissingKitchenWorkflowRpcArgError(error.message)
+        ) {
           const legacy = await client.rpc(
             'admin_create_home_chef_with_photo_claim',
             {
@@ -1023,6 +1095,9 @@ export class AdminService {
     if (rpcError) {
       await this.cleanupUploadAfterAtomicCreateFailure(client, tokenHash, adminId, claimId);
       await this.cleanupMealPhotoClaimsAfterFailure(client, mealPayloads, adminId);
+      if (hasReviewSummary) {
+        this.mapCreateHomeChefReviewSummaryError(rpcError.message);
+      }
       this.mapAtomicCreateWithPhotoError(rpcError.message);
     }
 
@@ -1525,7 +1600,7 @@ export class AdminService {
       );
     }
     if (
-      /kitchen_name is required|chef_name is required|offer_type|from_price|photo_url|availability|food_categories|22023/i.test(
+      /kitchen_name is required|chef_name is required|offer_type|from_price|photo_url|availability|food_categories|rating|review_count|22023/i.test(
         message,
       )
     ) {
@@ -1539,6 +1614,21 @@ export class AdminService {
     }
     this.logger.error(`Admin create home chef failed: ${message}`);
     throw new ServiceUnavailableException('Unable to create home chef.');
+  }
+
+  private mapCreateHomeChefReviewSummaryError(message: string): never {
+    const lower = message.toLowerCase();
+    if (
+      (lower.includes('function') && lower.includes('does not exist')) ||
+      lower.includes('could not find the function') ||
+      lower.includes('schema cache')
+    ) {
+      this.logger.error(`Admin kitchen review summary RPC unavailable: ${message}`);
+      throw new ServiceUnavailableException(
+        'Kitchen rating and review count support is not ready. Apply migration 770, then retry.',
+      );
+    }
+    this.mapCreateHomeChefError(message);
   }
 
   /**
