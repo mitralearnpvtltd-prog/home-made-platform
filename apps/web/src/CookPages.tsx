@@ -216,6 +216,14 @@ function sameDay(left: Date, right: Date) {
   return left.getFullYear() === right.getFullYear() && left.getMonth() === right.getMonth() && left.getDate() === right.getDate();
 }
 
+function startOfMonth(date: Date) {
+  return new Date(date.getFullYear(), date.getMonth(), 1);
+}
+
+function monthKey(date: Date) {
+  return date.getFullYear() * 12 + date.getMonth();
+}
+
 function monthCells(year: number, month: number) {
   const weekday = (new Date(year, month, 1).getDay() + 6) % 7;
   const days = new Date(year, month + 1, 0).getDate();
@@ -1279,9 +1287,14 @@ function JourneyBar({
   function toggleDate() {
     setSuggest(null);
     setTyped(false);
-    setPanel(panel === "date" ? null : "date");
-    setViewMonth(new Date(journey.date.getFullYear(), journey.date.getMonth(), 1));
+    const next = panel === "date" ? null : "date";
+    setPanel(next);
+    if (next === "date") {
+      setViewMonth(startOfMonth(new Date()));
+    }
   }
+
+  const canGoPrevMonth = monthKey(viewMonth) > monthKey(startOfMonth(new Date()));
 
   return (
     <div className="ck-journey" ref={barRef} aria-label="Selected journey">
@@ -1409,7 +1422,11 @@ function JourneyBar({
           <button
             type="button"
             aria-label="Previous month"
-            onClick={() => setViewMonth(new Date(viewMonth.getFullYear(), viewMonth.getMonth() - 1, 1))}
+            disabled={!canGoPrevMonth}
+            onClick={() => {
+              if (!canGoPrevMonth) return;
+              setViewMonth(new Date(viewMonth.getFullYear(), viewMonth.getMonth() - 1, 1));
+            }}
           >
             ‹
           </button>
@@ -5753,9 +5770,14 @@ function EditJourney({
   function toggleDate() {
     setSuggest(null);
     setTyped(false);
-    setPanel(panel === "date" ? null : "date");
-    setViewMonth(new Date(journey.date.getFullYear(), journey.date.getMonth(), 1));
+    const next = panel === "date" ? null : "date";
+    setPanel(next);
+    if (next === "date") {
+      setViewMonth(startOfMonth(new Date()));
+    }
   }
+
+  const canGoPrevMonth = monthKey(viewMonth) > monthKey(startOfMonth(new Date()));
 
   return (
     <main className="ck-main ck-edit-main">

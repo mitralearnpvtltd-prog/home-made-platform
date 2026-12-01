@@ -54,13 +54,15 @@ export function MobileLandingPage() {
   const [fromCity, setFromCity] = useState("");
   const [toCity, setToCity] = useState("");
   const [pickup, setPickup] = useState<string | null>(FIXED_PICKUP_POINT);
-  const [date, setDate] = useState<Date | null>(null);
+  const [date, setDate] = useState<Date | null>(() => startOfDay(new Date()));
   const [query, setQuery] = useState("");
   const [draftFrom, setDraftFrom] = useState("");
   const [draftTo, setDraftTo] = useState("");
   const [draftPickup, setDraftPickup] = useState<string | null>(FIXED_PICKUP_POINT);
-  const [draftDate, setDraftDate] = useState(() => new Date(2026, 9, 12));
-  const [viewMonth, setViewMonth] = useState(() => new Date(2026, 9, 1));
+  const [draftDate, setDraftDate] = useState(() => startOfDay(new Date()));
+  const [viewMonth, setViewMonth] = useState(
+    () => new Date(new Date().getFullYear(), new Date().getMonth(), 1),
+  );
   const [suggest, setSuggest] = useState<"from" | "to" | null>(null);
   const [typed, setTyped] = useState(false);
   const fromRecentsState = useLocationRecents("from");
@@ -85,7 +87,7 @@ export function MobileLandingPage() {
     setDraftTo(toCity);
     setDraftPickup(FIXED_PICKUP_POINT);
     setPickup(FIXED_PICKUP_POINT);
-    const nextDate = date ?? new Date(2026, 9, 12);
+    const nextDate = date ?? startOfDay(new Date());
     setDraftDate(nextDate);
     setViewMonth(new Date(nextDate.getFullYear(), nextDate.getMonth(), 1));
     setQuery("");
@@ -720,6 +722,9 @@ function JourneyOverlay({
   const today = startOfDay(new Date());
   const tomorrow = new Date(today.getFullYear(), today.getMonth(), today.getDate() + 1);
   const cells = monthCells(viewMonth.getFullYear(), viewMonth.getMonth());
+  const canGoPrevMonth =
+    viewMonth.getFullYear() * 12 + viewMonth.getMonth() >
+    today.getFullYear() * 12 + today.getMonth();
 
   return (
     <div className="mlp-overlay" onClick={onClose} role="presentation">
@@ -757,7 +762,11 @@ function JourneyOverlay({
             className="mlp-date-dir mlp-date-dir--prev"
             type="button"
             aria-label="Previous month"
-            onClick={() => setViewMonth(new Date(viewMonth.getFullYear(), viewMonth.getMonth() - 1, 1))}
+            disabled={!canGoPrevMonth}
+            onClick={() => {
+              if (!canGoPrevMonth) return;
+              setViewMonth(new Date(viewMonth.getFullYear(), viewMonth.getMonth() - 1, 1));
+            }}
           >
             <img src={existing.imgAltArrowDownStreamlineSolarAr} alt="" />
           </button>
@@ -783,13 +792,18 @@ function JourneyOverlay({
             if (!day) return <span key={`empty-${index}`} className="mlp-cal-empty" />;
             const cellDate = new Date(viewMonth.getFullYear(), viewMonth.getMonth(), day);
             const selected = sameDay(cellDate, draftDate);
-            const muted = cellDate < today && !selected;
+            const past = cellDate < today;
+            const muted = past && !selected;
             return (
               <button
                 key={day}
                 type="button"
+                disabled={past}
                 className={`mlp-cal-day${selected ? " is-selected" : ""}${muted ? " is-muted" : ""}`}
-                onClick={() => setDraftDate(cellDate)}
+                onClick={() => {
+                  if (past) return;
+                  setDraftDate(cellDate);
+                }}
               >
                 {day}
               </button>

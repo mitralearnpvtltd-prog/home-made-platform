@@ -206,11 +206,32 @@ export type JourneyChoice = {
   date: Date;
 };
 
+/** Local calendar day (no time-of-day) for journey defaults. */
+export function todayJourneyDate(): Date {
+  const now = new Date();
+  return new Date(now.getFullYear(), now.getMonth(), now.getDate());
+}
+
+export function startOfMonthDate(date: Date = new Date()): Date {
+  return new Date(date.getFullYear(), date.getMonth(), 1);
+}
+
+export function monthKeyOf(date: Date): number {
+  return date.getFullYear() * 12 + date.getMonth();
+}
+
+/** If a stored/selected date is before today, bump it to today. */
+export function clampJourneyDateToToday(date: Date): Date {
+  const today = todayJourneyDate();
+  if (Number.isNaN(date.getTime()) || date < today) return today;
+  return new Date(date.getFullYear(), date.getMonth(), date.getDate());
+}
+
 export const INITIAL_JOURNEY: JourneyChoice = {
   from: "",
   to: "",
   pickup: FIXED_PICKUP_POINT,
-  date: new Date(2026, 9, 18),
+  date: todayJourneyDate(),
 };
 
 export function isBengaluruPlace(name: string) {

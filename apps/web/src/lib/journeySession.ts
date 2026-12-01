@@ -2,6 +2,8 @@ import {
   FIXED_PICKUP_POINT,
   type JourneyChoice,
   INITIAL_JOURNEY,
+  clampJourneyDateToToday,
+  todayJourneyDate,
 } from "../cookData";
 
 const JOURNEY_KEY = "aahaa.journey.selection";
@@ -27,8 +29,8 @@ function parseStored(raw: string | null): JourneyChoice | null {
     const parsedDate = data.dateIso ? new Date(data.dateIso) : null;
     const date =
       parsedDate && !Number.isNaN(parsedDate.getTime())
-        ? parsedDate
-        : INITIAL_JOURNEY.date;
+        ? clampJourneyDateToToday(parsedDate)
+        : todayJourneyDate();
     return { from, to, pickup, date };
   } catch {
     return null;
@@ -38,10 +40,17 @@ function parseStored(raw: string | null): JourneyChoice | null {
 /** Restore the passenger's current journey selection (not an order snapshot). */
 export function readJourneySelection(): JourneyChoice {
   try {
-    return parseStored(sessionStorage.getItem(JOURNEY_KEY)) ?? { ...INITIAL_JOURNEY };
+    const stored = parseStored(sessionStorage.getItem(JOURNEY_KEY));
+    if (stored) {
+      return { ...stored, date: clampJourneyDateToToday(stored.date) };
+    }
   } catch {
-    return { ...INITIAL_JOURNEY };
+    /* fall through */
   }
+  return {
+    ...INITIAL_JOURNEY,
+    date: todayJourneyDate(),
+  };
 }
 
 /** Persist the live journey bar selection so remounts / checkout keep From & To. */
