@@ -63,6 +63,23 @@
   transform: translateX(4px);
 }
 
+.ck-header-left > .ck-wordmark .ck-smile {
+  left: 0;
+  bottom: -15px;
+  width: 63%;
+  height: 14px;
+  transform: none;
+}
+
+.ck-header-left > .ck-wordmark .ck-smile path {
+  stroke-width: 2.8px;
+}
+
+.ck-header-left > .ck-wordmark {
+  transform: scale(1.18);
+  transform-origin: left center;
+}
+
 .ck-nav {
   display: flex;
   gap: 28px;
@@ -11326,7 +11343,7 @@
 
 @media (min-width: 768px) {
   .ck-page--profile > .ck-header {
-    padding-bottom: 15px;
+    padding-bottom: 22px;
   }
 }
 
