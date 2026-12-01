@@ -506,17 +506,22 @@ export function CookPages({ path }: { path: string }) {
         mode: session.environment,
       });
       // Hosted checkout with redirectTarget=_self normally leaves this page.
-      // If it returns (popup/modal edge cases), verify with the backend.
+      // If it returns (popup/modal edge cases), verify then move on quickly.
       const verified = await verifyCashfreePayment(order.id);
-      const refreshed = await getOrder(order.id);
-      setActiveOrder(refreshed);
+      const paid =
+        verified.paymentStatus === "paid" ||
+        verified.alreadyPaid ||
+        verified.verified;
+      // Don't block navigation on getOrder — refresh in the background.
+      void getOrder(order.id)
+        .then((refreshed) => setActiveOrder(refreshed))
+        .catch(() => undefined);
       navigate(
         withOrderId(
-          verified.paymentStatus === "paid"
-            ? postPaymentPreparingRoute(routes)
-            : routes.paymentReturn,
+          paid ? postPaymentPreparingRoute(routes) : routes.paymentReturn,
           order.id,
         ),
+        { replace: true },
       );
     } catch (error) {
       if (error instanceof ApiError && error.status === 401) {
@@ -3772,14 +3777,18 @@ function MobilePaymentStatusPage({
       attempts += 1;
 
       try {
-        try {
-          await verifyCashfreePayment(orderId);
-        } catch {
-          /* webhook may already have settled */
+        // Kick verify without blocking the first order read.
+        const verifyPromise = verifyCashfreePayment(orderId).catch(() => null);
+        let refreshed = await getOrder(orderId);
+        if (cancelled) return;
+
+        if (refreshed.paymentStatus !== "paid") {
+          await verifyPromise;
+          if (cancelled) return;
+          refreshed = await getOrder(orderId);
+          if (cancelled) return;
         }
-        if (cancelled) return;
-        const refreshed = await getOrder(orderId);
-        if (cancelled) return;
+
         setLiveOrder(refreshed);
         onOrderUpdatedRef.current?.(refreshed);
         if (refreshed.paymentStatus === "paid") {
@@ -3794,12 +3803,14 @@ function MobilePaymentStatusPage({
       if (attempts >= 40) return;
       pollTimer = window.setTimeout(() => {
         void poll();
-      }, 1000);
+      }, 500);
     };
 
     if (order?.paymentStatus === "paid") {
       startBillPrint(order);
     } else {
+      // Settle Cashfree ASAP while we poll order status.
+      void verifyCashfreePayment(orderId).catch(() => undefined);
       void poll();
     }
 
@@ -3994,21 +4005,57 @@ function PaymentReturnPage({
       return;
     }
 
+    writeActiveOrderId(orderId);
+
+    // Mobile: leave Cashfree return immediately — payment-status verifies + prints.
+    const isMobile =
+      typeof window !== "undefined" &&
+      window.matchMedia("(max-width: 767px)").matches;
+    if (isMobile) {
+      void verifyCashfreePayment(orderId).catch(() => undefined);
+      navigate(withOrderId(routes.paymentStatus, orderId), { replace: true });
+      return;
+    }
+
     let cancelled = false;
     void (async () => {
       try {
         const result = await verifyCashfreePayment(orderId);
+        if (cancelled) return;
+
+        const verifyPaid =
+          result.paymentStatus === "paid" ||
+          result.alreadyPaid ||
+          result.verified;
+
+        // Navigate as soon as verify says paid; refresh order details in background.
+        if (verifyPaid) {
+          setStatus("paid");
+          setMessage(paymentStatusSummary("paid"));
+          navigate(withOrderId(postPaymentPreparingRoute(routes), orderId), {
+            replace: true,
+          });
+          void getOrder(orderId)
+            .then((refreshed) => {
+              if (cancelled) return;
+              setVerifiedOrder(refreshed);
+              onOrderUpdated?.(refreshed);
+            })
+            .catch(() => undefined);
+          return;
+        }
+
         const refreshed = await getOrder(orderId);
         if (cancelled) return;
         setVerifiedOrder(refreshed);
         onOrderUpdated?.(refreshed);
-        writeActiveOrderId(refreshed.id);
         const nextStatus = refreshed.paymentStatus || result.paymentStatus;
         if (nextStatus === "paid") {
           setStatus("paid");
           setMessage(paymentStatusSummary("paid"));
-          // Continue the normal success path: Preparing invoice → Order summary.
-          navigate(withOrderId(postPaymentPreparingRoute(routes), orderId));
+          navigate(withOrderId(postPaymentPreparingRoute(routes), orderId), {
+            replace: true,
+          });
           return;
         }
         if (nextStatus === "refunded") {
