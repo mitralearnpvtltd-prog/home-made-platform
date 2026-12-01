@@ -14,6 +14,7 @@ import {
 import type { CreateOrderDto } from './dto/create-order.dto';
 import type {
   OrderDeliveryLocationDto,
+  OrderDeliveryPartnerSnippetDto,
   OrderDto,
   OrderItemDto,
   OrderItemRow,
@@ -26,7 +27,9 @@ import type {
 /** Customer map must not show GPS older than this (server clock). */
 export const ORDER_DELIVERY_LOCATION_MAX_AGE_MS = 90_000;
 
-const INACTIVE_DELIVERY_LOCATION: OrderDeliveryLocationDto = { active: false };
+const inactiveDeliveryLocation = (
+  partner: OrderDeliveryPartnerSnippetDto | null = null,
+): OrderDeliveryLocationDto => ({ active: false, partner });
 
 @Injectable()
 export class OrdersService {
@@ -187,6 +190,7 @@ export class OrdersService {
   /**
    * Returns live partner GPS for an order the customer owns, only while a
    * tracking session is active and the latest fix is fresh (≤ 90s).
+   * Also returns assigned partner name/phone when an active assignment exists.
    */
   async getDeliveryLocation(
     userId: string,
@@ -218,12 +222,22 @@ export class OrdersService {
     }
 
     if (order.status === 'completed' || order.status === 'cancelled') {
-      return INACTIVE_DELIVERY_LOCATION;
+      return inactiveDeliveryLocation(null);
     }
 
     const { data: assignmentData, error: assignmentError } = await client
       .from('order_delivery_assignments')
-      .select('id, status')
+      .select(
+        `
+        id,
+        status,
+        delivery_partner_id,
+        delivery_partners (
+          display_name,
+          profiles ( phone )
+        )
+      `,
+      )
       .eq('order_id', orderId)
       .eq('status', 'active')
       .order('assigned_at', { ascending: false })
@@ -236,10 +250,32 @@ export class OrdersService {
       );
     }
     if (!assignmentData) {
-      return INACTIVE_DELIVERY_LOCATION;
+      return inactiveDeliveryLocation(null);
     }
 
-    const assignment = assignmentData as { id: string; status: string };
+    const assignment = assignmentData as {
+      id: string;
+      status: string;
+      delivery_partner_id: string;
+      delivery_partners:
+        | {
+            display_name: string | null;
+            profiles:
+              | { phone: string | null }
+              | Array<{ phone: string | null }>
+              | null;
+          }
+        | Array<{
+            display_name: string | null;
+            profiles:
+              | { phone: string | null }
+              | Array<{ phone: string | null }>
+              | null;
+          }>
+        | null;
+    };
+
+    const partner = this.toDeliveryPartnerSnippet(assignment.delivery_partners);
 
     const { data: sessionData, error: sessionError } = await client
       .from('delivery_tracking_sessions')
@@ -257,7 +293,7 @@ export class OrdersService {
       );
     }
     if (!sessionData) {
-      return INACTIVE_DELIVERY_LOCATION;
+      return inactiveDeliveryLocation(partner);
     }
 
     const session = sessionData as {
@@ -280,7 +316,7 @@ export class OrdersService {
       );
     }
     if (!locationData) {
-      return INACTIVE_DELIVERY_LOCATION;
+      return inactiveDeliveryLocation(partner);
     }
 
     const location = locationData as {
@@ -296,7 +332,7 @@ export class OrdersService {
       Number.isNaN(recordedMs) ||
       recordedMs < nowMs - ORDER_DELIVERY_LOCATION_MAX_AGE_MS
     ) {
-      return INACTIVE_DELIVERY_LOCATION;
+      return inactiveDeliveryLocation(partner);
     }
 
     const latitude = this.toNumber(location.latitude);
@@ -309,7 +345,7 @@ export class OrdersService {
       longitude < -180 ||
       longitude > 180
     ) {
-      return INACTIVE_DELIVERY_LOCATION;
+      return inactiveDeliveryLocation(partner);
     }
 
     const headingRaw = location.heading_degrees;
@@ -327,6 +363,44 @@ export class OrdersService {
       longitude,
       recordedAt: location.recorded_at,
       headingDegrees,
+      partner,
+    };
+  }
+
+  private toDeliveryPartnerSnippet(
+    raw:
+      | {
+          display_name: string | null;
+          profiles:
+            | { phone: string | null }
+            | Array<{ phone: string | null }>
+            | null;
+        }
+      | Array<{
+          display_name: string | null;
+          profiles:
+            | { phone: string | null }
+            | Array<{ phone: string | null }>
+            | null;
+        }>
+      | null
+      | undefined,
+  ): OrderDeliveryPartnerSnippetDto | null {
+    const partnerRow = Array.isArray(raw) ? raw[0] : raw;
+    if (!partnerRow) return null;
+    const displayName =
+      typeof partnerRow.display_name === 'string'
+        ? partnerRow.display_name.trim()
+        : '';
+    if (!displayName) return null;
+    const profile = Array.isArray(partnerRow.profiles)
+      ? partnerRow.profiles[0]
+      : partnerRow.profiles;
+    const phoneRaw =
+      profile && typeof profile.phone === 'string' ? profile.phone.trim() : '';
+    return {
+      displayName,
+      phone: phoneRaw || null,
     };
   }
 

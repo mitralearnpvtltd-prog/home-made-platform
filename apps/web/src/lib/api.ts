@@ -663,17 +663,25 @@ export function getOrder(orderId: string, signal?: AbortSignal): Promise<Order> 
   });
 }
 
-/** Live partner GPS for an owned order (Phase 1 Nest read API). */
+/** Assigned partner snippet on customer tracking responses. */
+export type OrderDeliveryPartnerSnippet = {
+  displayName: string;
+  phone: string | null;
+};
+
+/** Live partner GPS for an owned order (Nest read API). */
 export type OrderDeliveryLocationActive = {
   active: true;
   latitude: number;
   longitude: number;
   recordedAt: string;
   headingDegrees: number | null;
+  partner: OrderDeliveryPartnerSnippet | null;
 };
 
 export type OrderDeliveryLocationInactive = {
   active: false;
+  partner: OrderDeliveryPartnerSnippet | null;
 };
 
 export type OrderDeliveryLocation =

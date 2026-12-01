@@ -81,14 +81,27 @@ export function partnerGpsStatusMessage(
   switch (state) {
     case "live":
       return movedSinceLastFix
-        ? "Partner location is updating on the map."
-        : "Partner location is on the map. Waiting for the next GPS update.";
+        ? "Rider is on the way"
+        : "Rider is on the way · waiting for the next GPS update";
     case "waiting":
       return "Waiting for your delivery partner to start sharing location.";
     case "ended":
       return "Live location sharing has ended.";
     default:
-      return "Live partner location is unavailable for this order.";
+      return "Live location is temporarily unavailable.";
+  }
+}
+
+export function partnerGpsHeadline(state: PartnerGpsUiState): string {
+  switch (state) {
+    case "live":
+      return "Rider is on the way";
+    case "waiting":
+      return "Waiting for rider location";
+    case "ended":
+      return "Live tracking ended";
+    default:
+      return "Live location unavailable";
   }
 }
 

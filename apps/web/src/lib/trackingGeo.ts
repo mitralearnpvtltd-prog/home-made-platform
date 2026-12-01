@@ -127,8 +127,28 @@ export function deliveryRoutePoints(points: JourneyMapPoints): GeoPoint[] {
   return [start, end].filter((point): point is GeoPoint => Boolean(point));
 }
 
+/**
+ * Live tracking route: partner GPS → Majestic pickup when courier is active;
+ * otherwise the static From → pickup journey route.
+ */
+export function liveDeliveryRoutePoints(
+  points: JourneyMapPoints,
+  courierGps: GeoPoint | null,
+): GeoPoint[] {
+  const destination = points.pickup;
+  if (courierGps && destination) {
+    return [courierGps, destination];
+  }
+  return deliveryRoutePoints(points);
+}
+
 /** Map fit bounds follow the delivery route, not the customer's To city. */
-export function journeyPointsForBounds(points: JourneyMapPoints): GeoPoint[] {
+export function journeyPointsForBounds(
+  points: JourneyMapPoints,
+  courierGps: GeoPoint | null = null,
+): GeoPoint[] {
+  const route = liveDeliveryRoutePoints(points, courierGps);
+  if (route.length) return route;
   return deliveryRoutePoints(points);
 }
 

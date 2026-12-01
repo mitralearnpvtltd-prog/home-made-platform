@@ -76,9 +76,16 @@ export type OrderListItemDto = {
   createdAt: string;
 };
 
+/** Assigned partner identity exposed on customer tracking (no internal ids). */
+export type OrderDeliveryPartnerSnippetDto = {
+  displayName: string;
+  phone: string | null;
+};
+
 /** Customer-facing live GPS snapshot for an owned order. */
 export type OrderDeliveryLocationInactiveDto = {
   active: false;
+  partner: OrderDeliveryPartnerSnippetDto | null;
 };
 
 export type OrderDeliveryLocationActiveDto = {
@@ -87,6 +94,7 @@ export type OrderDeliveryLocationActiveDto = {
   longitude: number;
   recordedAt: string;
   headingDegrees: number | null;
+  partner: OrderDeliveryPartnerSnippetDto | null;
 };
 
 export type OrderDeliveryLocationDto =

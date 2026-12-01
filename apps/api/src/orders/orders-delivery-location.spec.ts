@@ -112,6 +112,7 @@ describe('OrdersService.getDeliveryLocation (mocked Supabase)', () => {
       longitude: 77.636678,
       recordedAt: freshRecordedAt,
       headingDegrees: 90,
+      partner: null,
     });
   });
 
@@ -129,7 +130,7 @@ describe('OrdersService.getDeliveryLocation (mocked Supabase)', () => {
 
     await expect(
       service.getDeliveryLocation(USER_ID, ORDER_ID, nowMs),
-    ).resolves.toEqual({ active: false });
+    ).resolves.toEqual({ active: false, partner: null });
   });
 
   it('returns active false when the tracking session is closed (not active)', async () => {
@@ -150,7 +151,7 @@ describe('OrdersService.getDeliveryLocation (mocked Supabase)', () => {
 
     await expect(
       service.getDeliveryLocation(USER_ID, ORDER_ID, nowMs),
-    ).resolves.toEqual({ active: false });
+    ).resolves.toEqual({ active: false, partner: null });
   });
 
   it('returns active false for a stale location', async () => {
@@ -191,7 +192,7 @@ describe('OrdersService.getDeliveryLocation (mocked Supabase)', () => {
 
     await expect(
       service.getDeliveryLocation(USER_ID, ORDER_ID, nowMs),
-    ).resolves.toEqual({ active: false });
+    ).resolves.toEqual({ active: false, partner: null });
   });
 
   it('returns active false for completed orders', async () => {
@@ -207,7 +208,7 @@ describe('OrdersService.getDeliveryLocation (mocked Supabase)', () => {
 
     await expect(
       service.getDeliveryLocation(USER_ID, ORDER_ID, nowMs),
-    ).resolves.toEqual({ active: false });
+    ).resolves.toEqual({ active: false, partner: null });
     expect(from).toHaveBeenCalledWith('orders');
     expect(from).not.toHaveBeenCalledWith('order_delivery_assignments');
   });
@@ -225,7 +226,7 @@ describe('OrdersService.getDeliveryLocation (mocked Supabase)', () => {
 
     await expect(
       service.getDeliveryLocation(USER_ID, ORDER_ID, nowMs),
-    ).resolves.toEqual({ active: false });
+    ).resolves.toEqual({ active: false, partner: null });
   });
 
   it('denies a different customer (Forbidden)', async () => {

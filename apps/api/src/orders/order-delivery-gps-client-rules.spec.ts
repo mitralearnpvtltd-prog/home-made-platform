@@ -15,8 +15,12 @@ type OrderDeliveryLocation =
       longitude: number;
       recordedAt: string;
       headingDegrees: number | null;
+      partner: { displayName: string; phone: string | null } | null;
     }
-  | { active: false };
+  | {
+      active: false;
+      partner: { displayName: string; phone: string | null } | null;
+    };
 
 function shouldPollOrderDeliveryGps(status: string | null | undefined): boolean {
   if (!status) return false;
@@ -128,6 +132,7 @@ describe('order delivery GPS client rules (Phase 2 contract)', () => {
       longitude: 77.636678,
       recordedAt: new Date().toISOString(),
       headingDegrees: null,
+      partner: null,
     });
     expect(point).toEqual({
       lat: 12.900197,
@@ -138,7 +143,9 @@ describe('order delivery GPS client rules (Phase 2 contract)', () => {
   });
 
   it('clears courierGps when active is false', () => {
-    expect(courierGpsFromDeliveryLocation({ active: false })).toBeNull();
+    expect(
+      courierGpsFromDeliveryLocation({ active: false, partner: null }),
+    ).toBeNull();
   });
 
   it('does not poll completed or cancelled orders', () => {

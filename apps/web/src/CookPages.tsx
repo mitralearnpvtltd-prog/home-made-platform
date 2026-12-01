@@ -47,10 +47,12 @@ import {
   coordinatesMoved,
   courierGpsFromDeliveryLocation,
   isAbortLikeError,
+  partnerGpsHeadline,
   partnerGpsStatusMessage,
   resolvePartnerGpsUiState,
   shouldPollOrderDeliveryGps,
 } from "./lib/orderDeliveryGps";
+import { formatDistanceKm, formatEtaMinutes } from "./lib/trackingRoute";
 import {
   ApiError,
   addCartItem,
@@ -81,6 +83,7 @@ import {
   type NotificationPreferenceCategory,
   type NotificationPreferences,
   type Order,
+  type OrderDeliveryPartnerSnippet,
   type OrderListItem,
   type OrderStatus,
 } from "./lib/api";
@@ -541,19 +544,33 @@ export function CookPages({ path }: { path: string }) {
       return;
     }
 
-    // Signed-in: only toast after the server accepts the add (no fake success).
+    // Optimistic UI: toast + qty update immediately, sync cart in background.
+    const previousBag = bag;
+    showBagAddedToast(meal);
+    setBag((current) => {
+      const found = current.find((line) => line.meal.id === meal.id);
+      return found
+        ? current.map((line) =>
+            line.meal.id === meal.id ? { ...line, qty: line.qty + 1 } : line,
+          )
+        : [...current, { meal, qty: 1 }];
+    });
+
     void (async () => {
       try {
         const cart = await addCartItem(customerMealCartPayload(kitchenId, meal));
         applyCartToBag(kitchenId, cart);
-        showBagAddedToast(meal);
       } catch (error) {
-        // Expired/invalid sessions used to fail silently — clear auth and keep Add working as guest.
+        // Expired/invalid sessions — keep Add working as guest with current optimistic bag.
         if (isAuthFailure(error)) {
           clearAuthSession();
-          addMealAsGuest(meal, kitchenId);
+          setBag((current) => {
+            persistGuestBag(kitchenId, current);
+            return current;
+          });
           return;
         }
+        setBag(previousBag);
         showBagErrorToast(
           error instanceof Error ? error.message : "Could not add to your Meal Bag. Please try again.",
         );
@@ -600,6 +617,17 @@ export function CookPages({ path }: { path: string }) {
     const kitchenId = activeKitchen.id;
     const itemId = existing.cartItemId;
     const mealForToast = existing.meal;
+    const previousBag = bag;
+
+    if (increasing) {
+      showBagAddedToast(mealForToast);
+    }
+    setBag((current) =>
+      qty <= 0
+        ? current.filter((line) => line.meal.id !== id)
+        : current.map((line) => (line.meal.id === id ? { ...line, qty } : line)),
+    );
+
     void (async () => {
       try {
         const cart =
@@ -607,25 +635,16 @@ export function CookPages({ path }: { path: string }) {
             ? await removeCartItem(itemId)
             : await updateCartItem(itemId, { quantity: qty });
         applyCartToBag(kitchenId, cart);
-        if (increasing) {
-          showBagAddedToast(mealForToast);
-        }
       } catch (error) {
         if (isAuthFailure(error)) {
           clearAuthSession();
-          if (increasing && mealForToast) {
-            showBagAddedToast(mealForToast);
-          }
           setBag((current) => {
-            const next =
-              qty <= 0
-                ? current.filter((line) => line.meal.id !== id)
-                : current.map((line) => (line.meal.id === id ? { ...line, qty } : line));
-            persistGuestBag(kitchenId, next);
-            return next;
+            persistGuestBag(kitchenId, current);
+            return current;
           });
           return;
         }
+        setBag(previousBag);
         showBagErrorToast(
           error instanceof Error ? error.message : "Could not update your Meal Bag. Please try again.",
         );
@@ -773,7 +792,12 @@ export function CookPages({ path }: { path: string }) {
     const orderId =
       orderIdParam || readActiveOrderId() || activeOrder?.id || null;
     if (!orderId) return;
-    if (activeOrder?.id === orderId) return;
+    // On post-payment screens, always refresh so we don't keep a stale "pending"
+    // snapshot that blocks the bill-ready transition.
+    const mustRefreshPayment =
+      (paymentReturnPage || paymentStatusPage) &&
+      activeOrder?.paymentStatus !== "paid";
+    if (activeOrder?.id === orderId && !mustRefreshPayment) return;
     if (!getAccessToken()) return;
 
     const controller = new AbortController();
@@ -1079,6 +1103,7 @@ export function CookPages({ path }: { path: string }) {
           ) : paymentReturnPage ? (
             <PaymentReturnPage
               order={activeOrder}
+              onOrderUpdated={setActiveOrder}
               onRetryPayment={() => void placeOrderFromCheckout()}
               retrying={placingOrder}
               retryError={placeOrderError}
@@ -1090,6 +1115,7 @@ export function CookPages({ path }: { path: string }) {
                 bag={bag}
                 journey={journey}
                 stop={stop}
+                onOrderUpdated={setActiveOrder}
                 onComplete={(orderId) => navigate(withOrderId(routes.orderSummary, orderId))}
               />
             ) : (
@@ -3605,37 +3631,188 @@ function MobilePaymentView({
   );
 }
 
+/** Mobile bill print: smooth paper feed, then status → Bill ready. */
+const MOBILE_BILL_PRINT_MS = 4800;
+/** Pause after paper is fully out, before flipping status to Bill ready. */
+const MOBILE_BILL_STATUS_READY_DELAY_MS = 700;
+/** How long to show Bill ready before leaving this screen. */
+const MOBILE_BILL_READY_HOLD_MS = 1600;
+
 function MobilePaymentStatusPage({
   order,
   bag,
   journey,
   stop,
+  onOrderUpdated,
   onComplete,
 }: {
   order: Order | null;
   bag: BagLine[];
   journey: JourneyChoice;
   stop: ReturnType<typeof pickupMeta>;
+  onOrderUpdated?: (order: Order) => void;
   onComplete: (orderId: string) => void;
 }) {
   const { kitchen, routes } = useKitchenFlow();
   const orderId = order?.id ?? orderIdFromLocationSearch() ?? readActiveOrderId();
+  const [liveOrder, setLiveOrder] = useState<Order | null>(order);
+  const [billPhase, setBillPhase] = useState<"waiting" | "printing" | "ready">("waiting");
+  const paperRef = useRef<HTMLElement | null>(null);
+  const feedRef = useRef<HTMLDivElement | null>(null);
+  const printStartedRef = useRef(false);
+  const onCompleteRef = useRef(onComplete);
+  const onOrderUpdatedRef = useRef(onOrderUpdated);
+  onCompleteRef.current = onComplete;
+  onOrderUpdatedRef.current = onOrderUpdated;
 
   useEffect(() => {
-    if (!orderId) return;
-    if ((order?.paymentStatus ?? "pending") !== "paid") return;
-    const timer = window.setTimeout(() => onComplete(orderId), 3500);
-    return () => window.clearTimeout(timer);
-  }, [onComplete, orderId, order?.paymentStatus]);
+    setLiveOrder(order);
+  }, [order]);
 
-  const lines = order
-    ? order.items.map((item) => ({
+  // Confirm payment, then print immediately (callbacks via refs so parent re-renders
+  // cannot cancel / restart the animation mid-print).
+  useEffect(() => {
+    if (!orderId || !getAccessToken()) return;
+
+    printStartedRef.current = false;
+    let cancelled = false;
+    let pollTimer: number | null = null;
+    let layoutTimer: number | null = null;
+    let doneTimer: number | null = null;
+    let statusReadyTimer: number | null = null;
+    let navTimer: number | null = null;
+    let attempts = 0;
+
+    const finishPrint = (feed: HTMLDivElement | null, nextHeight: number) => {
+      if (cancelled) return;
+      if (feed) {
+        feed.style.transition = "none";
+        feed.style.height = `${nextHeight}px`;
+      }
+      // Bill is fully out — keep "Generating…" until we slowly flip to Bill ready.
+      const reduceMotion =
+        typeof window !== "undefined" &&
+        window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      const statusDelay = reduceMotion ? 0 : MOBILE_BILL_STATUS_READY_DELAY_MS;
+      const hold = reduceMotion ? 200 : MOBILE_BILL_READY_HOLD_MS;
+
+      statusReadyTimer = window.setTimeout(() => {
+        if (cancelled) return;
+        setBillPhase("ready");
+        navTimer = window.setTimeout(() => {
+          if (!cancelled && orderId) onCompleteRef.current(orderId);
+        }, hold);
+      }, statusDelay);
+    };
+
+    const runPrintAnimation = () => {
+      const reduceMotion =
+        typeof window !== "undefined" &&
+        window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      const duration = reduceMotion ? 400 : MOBILE_BILL_PRINT_MS;
+
+      // Wait one frame so the paper is in the DOM after setBillPhase("printing").
+      layoutTimer = window.setTimeout(() => {
+        if (cancelled) return;
+        const paper = paperRef.current;
+        const feed = feedRef.current;
+        const nextHeight = Math.max(
+          paper ? Math.ceil(paper.scrollHeight + 10) : 520,
+          320,
+        );
+
+        if (!feed) {
+          doneTimer = window.setTimeout(
+            () => finishPrint(null, nextHeight),
+            duration,
+          );
+          return;
+        }
+
+        feed.style.setProperty("--mobile-bill-print-ms", `${duration}ms`);
+        feed.style.setProperty("--mobile-bill-print-height", `${nextHeight}px`);
+        feed.style.height = "0px";
+        feed.style.transition = "none";
+
+        // Force reflow, then open height for a smooth paper feed.
+        void feed.offsetHeight;
+        feed.style.transition = reduceMotion ? "none" : `height ${duration}ms linear`;
+        feed.style.height = `${nextHeight}px`;
+
+        // Only after the paper is fully generated do we update Order Status.
+        doneTimer = window.setTimeout(
+          () => finishPrint(feed, nextHeight),
+          duration + 40,
+        );
+      }, 32);
+    };
+
+    const startBillPrint = (paidOrder: Order) => {
+      if (printStartedRef.current || cancelled) return;
+      printStartedRef.current = true;
+      setLiveOrder(paidOrder);
+      onOrderUpdatedRef.current?.(paidOrder);
+      setBillPhase("printing");
+      runPrintAnimation();
+    };
+
+    const poll = async () => {
+      if (cancelled || printStartedRef.current) return;
+      attempts += 1;
+
+      try {
+        try {
+          await verifyCashfreePayment(orderId);
+        } catch {
+          /* webhook may already have settled */
+        }
+        if (cancelled) return;
+        const refreshed = await getOrder(orderId);
+        if (cancelled) return;
+        setLiveOrder(refreshed);
+        onOrderUpdatedRef.current?.(refreshed);
+        if (refreshed.paymentStatus === "paid") {
+          startBillPrint(refreshed);
+          return;
+        }
+      } catch {
+        /* keep polling */
+      }
+
+      if (cancelled || printStartedRef.current) return;
+      if (attempts >= 40) return;
+      pollTimer = window.setTimeout(() => {
+        void poll();
+      }, 1000);
+    };
+
+    if (order?.paymentStatus === "paid") {
+      startBillPrint(order);
+    } else {
+      void poll();
+    }
+
+    return () => {
+      cancelled = true;
+      if (pollTimer !== null) window.clearTimeout(pollTimer);
+      if (layoutTimer !== null) window.clearTimeout(layoutTimer);
+      if (doneTimer !== null) window.clearTimeout(doneTimer);
+      if (statusReadyTimer !== null) window.clearTimeout(statusReadyTimer);
+      if (navTimer !== null) window.clearTimeout(navTimer);
+    };
+    // Only re-run when the order id changes — never on parent callback identity.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [orderId]);
+
+  const receiptOrder = liveOrder ?? order;
+  const lines = receiptOrder
+    ? receiptOrder.items.map((item) => ({
         key: item.id,
         name: item.dishName,
         description: "",
         qty: item.quantity,
         lineTotal: item.lineTotal,
-        photo: orderMealPhoto(item.dishCode, order.kitchenId, (item as { imageUrl?: string | null; photoUrl?: string | null }).imageUrl ?? (item as { imageUrl?: string | null; photoUrl?: string | null }).photoUrl ?? null),
+        photo: orderMealPhoto(item.dishCode, receiptOrder.kitchenId, (item as { imageUrl?: string | null; photoUrl?: string | null }).imageUrl ?? (item as { imageUrl?: string | null; photoUrl?: string | null }).photoUrl ?? null),
       }))
     : bag.map(({ meal, qty }) => ({
         key: meal.id,
@@ -3645,18 +3822,21 @@ function MobilePaymentStatusPage({
         lineTotal: meal.price * qty,
         photo: meal.photo,
       }));
-  const itemCount = order?.itemCount ?? bag.reduce((sum, line) => sum + line.qty, 0);
-  const subtotal = order?.subtotal ?? bag.reduce((sum, line) => sum + line.meal.price * line.qty, 0);
-  const gst = order?.taxAmount ?? checkoutGstFromSubtotal(subtotal);
-  const total = order?.total ?? checkoutTotalFromSubtotal(subtotal);
-  const date = (order?.journeyDate
-    ? new Date(`${order.journeyDate}T12:00:00`)
+  const itemCount = receiptOrder?.itemCount ?? bag.reduce((sum, line) => sum + line.qty, 0);
+  const subtotal = receiptOrder?.subtotal ?? bag.reduce((sum, line) => sum + line.meal.price * line.qty, 0);
+  const gst = receiptOrder?.taxAmount ?? checkoutGstFromSubtotal(subtotal);
+  const total = receiptOrder?.total ?? checkoutTotalFromSubtotal(subtotal);
+  const date = (receiptOrder?.journeyDate
+    ? new Date(`${receiptOrder.journeyDate}T12:00:00`)
     : journey.date
   ).toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" });
-  const pickupName = order?.pickupStopName ?? stop.name;
-  const pickupTime = order?.pickupTime ?? stop.time;
-  const orderNumber = order?.orderNumber ? `#${order.orderNumber}` : "Saving…";
-  const kitchenName = order?.kitchenName ?? kitchen.name;
+  const pickupName = receiptOrder?.pickupStopName ?? stop.name;
+  const pickupTime = receiptOrder?.pickupTime ?? stop.time;
+  const orderNumber = receiptOrder?.orderNumber ? `#${receiptOrder.orderNumber}` : "Saving…";
+  const kitchenName = receiptOrder?.kitchenName ?? kitchen.name;
+  const printing = billPhase === "printing";
+  const billReady = billPhase === "ready";
+  const generating = billPhase === "waiting" || billPhase === "printing";
 
   return (
     <main className="ck-mobile-payment-status" aria-label="Order status">
@@ -3671,60 +3851,92 @@ function MobilePaymentStatusPage({
       <h1>Order status</h1>
 
       <section className="ck-payment-status-receipt" aria-label="Order receipt">
-        <div className="ck-payment-status-printer" />
-        <article className="ck-payment-status-paper">
-          <header className="ck-payment-status-paper-header">
-            <strong>aahaa<span>⌣</span></strong>
-            <span>Trip Food Order<small>{orderNumber}</small><small>{date}, {pickupTime}</small></span>
-          </header>
+        <div
+          className={`ck-payment-status-printer${printing ? " is-printing" : ""}${billReady ? " is-printed" : ""}`}
+          aria-hidden="true"
+        />
+        <div
+          ref={feedRef}
+          className={`ck-payment-status-feed${printing ? " is-printing" : ""}${billReady ? " is-printed" : ""}`}
+        >
+          <article ref={paperRef} className="ck-payment-status-paper">
+            <header className="ck-payment-status-paper-header">
+              <strong>aahaa<span>⌣</span></strong>
+              <span>Trip Food Order<small>{orderNumber}</small><small>{date}, {pickupTime}</small></span>
+            </header>
 
-          <section className="ck-payment-status-kitchen">
-            <img src={kitchenPhoto(kitchen, imgKitchenLakshmi)} alt="" />
-            <span>
-              <strong>{kitchenName}</strong>
-              {kitchen.isVegetarian === true ? (
-                <span className="ck-mobile-payment-veg"><LeafIcon /> Vegetarian</span>
-              ) : null}
-              <small>{kitchen.blurb || "Everyday South Indian comfort food"}</small>
-            </span>
-          </section>
+            <section className="ck-payment-status-kitchen">
+              <img src={kitchenPhoto(kitchen, imgKitchenLakshmi)} alt="" />
+              <span>
+                <strong>{kitchenName}</strong>
+                {kitchen.isVegetarian === true ? (
+                  <span className="ck-mobile-payment-veg"><LeafIcon /> Vegetarian</span>
+                ) : null}
+                <small>{kitchen.blurb || "Everyday South Indian comfort food"}</small>
+              </span>
+            </section>
 
-          <div className="ck-payment-status-pickup">
-            <span><PinIcon /><small>Pickup point</small><strong>{pickupName} Bus Stand</strong></span>
-            <span><ClockIcon /><small>Pickup time</small><strong>{pickupTime}</strong></span>
-          </div>
+            <div className="ck-payment-status-pickup">
+              <span><PinIcon /><small>Pickup point</small><strong>{pickupName} Bus Stand</strong></span>
+              <span><ClockIcon /><small>Pickup time</small><strong>{pickupTime}</strong></span>
+            </div>
 
-          <div className="ck-payment-status-table">
-            <div className="ck-payment-status-table-head"><span>Item</span><span>Qty</span><span>Amount</span></div>
-            {lines.map((line) => (
-              <div className="ck-payment-status-item" key={line.key}>
-                <img src={line.photo} alt="" />
-                <span><strong>{line.name}</strong><small>{line.description}</small></span>
-                <span>{line.qty}</span>
-                <strong>{formatRupees(line.lineTotal)}</strong>
-              </div>
-            ))}
-          </div>
+            <div className="ck-payment-status-table">
+              <div className="ck-payment-status-table-head"><span>Item</span><span>Qty</span><span>Amount</span></div>
+              {lines.map((line) => (
+                <div className="ck-payment-status-item" key={line.key}>
+                  <img src={line.photo} alt="" />
+                  <span><strong>{line.name}</strong><small>{line.description}</small></span>
+                  <span>{line.qty}</span>
+                  <strong>{formatRupees(line.lineTotal)}</strong>
+                </div>
+              ))}
+            </div>
 
-          <div className="ck-payment-status-totals">
-            <p><span>Items total ({itemCount} items)</span><strong>{formatCheckoutMoney(subtotal)}</strong></p>
-            <p><span>GST (18%)</span><strong>{formatGstAmount(gst)}</strong></p>
-            <p><span>Delivery Fee</span><DeliveryFeeValue /></p>
-            <p className="ck-payment-status-paid"><strong>Order total</strong><strong>{formatCartAmountForCheckout(total)}</strong></p>
-            <p><span>Payment status</span><strong>{paymentStatusLabel(order?.paymentStatus)}</strong></p>
-          </div>
-        </article>
+            <div className="ck-payment-status-totals">
+              <p><span>Items total ({itemCount} items)</span><strong>{formatCheckoutMoney(subtotal)}</strong></p>
+              <p><span>GST (18%)</span><strong>{formatGstAmount(gst)}</strong></p>
+              <p><span>Delivery Fee</span><DeliveryFeeValue /></p>
+              <p className="ck-payment-status-paid"><strong>Order total</strong><strong>{formatCartAmountForCheckout(total)}</strong></p>
+              <p><span>Payment status</span><strong>{paymentStatusLabel(receiptOrder?.paymentStatus)}</strong></p>
+            </div>
+          </article>
+        </div>
       </section>
 
       <section className="ck-payment-status-progress" aria-live="polite">
         <h2>Order Status</h2>
-        <ol>
+        <ol
+          className={
+            billReady
+              ? "is-bill-ready"
+              : printing
+                ? "is-generating is-printing"
+                : "is-generating"
+          }
+        >
           <li className="is-complete"><span><CheckIcon /></span><strong>Order<br />placed</strong><small>Just now</small></li>
           <li className="is-complete"><span><CheckIcon /></span><strong>Order<br />saved</strong><small>Just now</small></li>
-          <li className="is-current"><span>↻</span><strong>Generating<br />your bill...</strong></li>
-          <li><span><NoteIcon /></span><strong>Bill<br />ready</strong></li>
+          <li className={billReady ? "is-complete" : "is-current"}>
+            <span className={generating && !billReady ? "ck-bill-spin" : undefined} aria-hidden="true">
+              {billReady ? <CheckIcon /> : "↻"}
+            </span>
+            <strong>Generating<br />your bill...</strong>
+            {billReady ? <small>Just now</small> : printing ? <small>Printing…</small> : null}
+          </li>
+          <li className={billReady ? "is-complete is-current" : undefined}>
+            <span>{billReady ? <CheckIcon /> : <NoteIcon />}</span>
+            <strong>Bill<br />ready</strong>
+            {billReady ? <small>Just now</small> : null}
+          </li>
         </ol>
-        <p>Please keep this screen open while we prepare your invoice</p>
+        <p>
+          {billReady
+            ? "Your bill is ready. Taking you to order summary…"
+            : printing
+              ? "Your bill is printing — please keep this screen open"
+              : "Please keep this screen open while we prepare your invoice"}
+        </p>
       </section>
     </main>
   );
@@ -3739,11 +3951,13 @@ function orderMealPhoto(dishCode: string, kitchenId: string, imageUrl?: string |
 
 function PaymentReturnPage({
   order,
+  onOrderUpdated,
   onRetryPayment,
   retrying,
   retryError,
 }: {
   order: Order | null;
+  onOrderUpdated?: (order: Order) => void;
   onRetryPayment: () => void;
   retrying: boolean;
   retryError: string;
@@ -3776,6 +3990,7 @@ function PaymentReturnPage({
         const refreshed = await getOrder(orderId);
         if (cancelled) return;
         setVerifiedOrder(refreshed);
+        onOrderUpdated?.(refreshed);
         writeActiveOrderId(refreshed.id);
         const nextStatus = refreshed.paymentStatus || result.paymentStatus;
         if (nextStatus === "paid") {
@@ -3811,7 +4026,7 @@ function PaymentReturnPage({
     return () => {
       cancelled = true;
     };
-  }, [orderId, routes]);
+  }, [orderId, routes, onOrderUpdated]);
 
   return (
     <main className="ck-main ck-checkout-main">
@@ -4532,7 +4747,7 @@ function OrderDetail({
 }
 
 type TrackTimelineStage = {
-  id: "confirmed" | "preparing" | "on_the_way" | "arriving";
+  id: "confirmed" | "preparing" | "out_for_delivery" | "delivered";
   title: string;
   description: string;
   state: "complete" | "current" | "pending";
@@ -4564,20 +4779,27 @@ function trackStatusBadge(status: OrderStatus | undefined): string {
   }
 }
 
+/**
+ * Maps backend OrderStatus → 4-step live tracking timeline.
+ * DB statuses: placed | confirmed | preparing | ready_for_pickup | completed | cancelled
+ * UI stages:   Order Confirmed → Preparing → Out for Delivery → Delivered
+ * `ready_for_pickup` drives Out for Delivery (rider collecting / en route to Majestic).
+ */
 function buildTrackTimeline(
   status: OrderStatus | undefined,
   createdAt: string | null | undefined,
   pickupStop: string,
+  updatedAt?: string | null,
 ): TrackTimelineStage[] {
   const normalized = status ?? "placed";
   const current =
     normalized === "completed"
       ? 5
       : normalized === "ready_for_pickup"
-        ? 4
+        ? 3
         : normalized === "preparing" || normalized === "confirmed"
           ? 2
-          : 1;
+          : 1; // placed — Order Confirmed is current until kitchen confirms
 
   const stageState = (stageRank: number): TrackTimelineStage["state"] => {
     if (normalized === "cancelled") return stageRank === 1 ? "current" : "pending";
@@ -4586,34 +4808,45 @@ function buildTrackTimeline(
     return "pending";
   };
 
+  const stampFor = (stageRank: number): string => {
+    if (normalized === "cancelled") {
+      return stageRank === 1 ? formatTrackClock(createdAt) : "—";
+    }
+    if (current > stageRank || current === stageRank) {
+      if (stageRank === 1) return formatTrackClock(createdAt);
+      return formatTrackClock(updatedAt || createdAt);
+    }
+    return "—";
+  };
+
   return [
     {
       id: "confirmed",
-      title: "Order confirmed",
+      title: "Order Confirmed",
       description: "Your order has been received.",
       state: stageState(1),
-      timeLabel: formatTrackClock(createdAt),
+      timeLabel: stampFor(1),
     },
     {
       id: "preparing",
       title: "Preparing",
       description: "Home cook is preparing your food.",
       state: stageState(2),
-      timeLabel: "—",
+      timeLabel: stampFor(2),
     },
     {
-      id: "on_the_way",
-      title: "On the way",
-      description: `Your order is on the way from the cook’s kitchen to ${pickupStop}.`,
+      id: "out_for_delivery",
+      title: "Out for Delivery",
+      description: `Your order is on the way to ${pickupStop}.`,
       state: stageState(3),
-      timeLabel: "—",
+      timeLabel: stampFor(3),
     },
     {
-      id: "arriving",
-      title: "Arriving at pickup point",
-      description: "We will notify you once it reaches the pickup point.",
+      id: "delivered",
+      title: "Delivered",
+      description: "Order collected at the pickup point.",
       state: stageState(4),
-      timeLabel: "—",
+      timeLabel: stampFor(4),
     },
   ];
 }
@@ -4626,13 +4859,70 @@ function TrackOrderPage({ order, bag, stop }: {
 }) {
   const { routes } = useKitchenFlow();
   const orderId = order?.id ?? orderIdFromLocationSearch() ?? readActiveOrderId();
-  const lines = order
-    ? order.items.map((item) => ({
+  const [liveOrder, setLiveOrder] = useState<Order | null>(order);
+  const [courierGps, setCourierGps] = useState<GeoPoint | null>(null);
+  const [courierHeading, setCourierHeading] = useState<number | null>(null);
+  const [sawActiveGps, setSawActiveGps] = useState(false);
+  const [gpsMoved, setGpsMoved] = useState(false);
+  const [partner, setPartner] = useState<OrderDeliveryPartnerSnippet | null>(null);
+  const [routeDistanceMeters, setRouteDistanceMeters] = useState<number | null>(null);
+  const [routeDurationSeconds, setRouteDurationSeconds] = useState<number | null>(null);
+  const lastCourierRef = useRef<GeoPoint | null>(null);
+
+  useEffect(() => {
+    setLiveOrder(order);
+  }, [order]);
+
+  // Poll order status so the timeline advances without a full page refresh.
+  useEffect(() => {
+    if (!orderId || !getAccessToken()) return;
+    let cancelled = false;
+    let timer: number | null = null;
+
+    const tick = async () => {
+      if (cancelled) return;
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+      try {
+        const next = await getOrder(orderId);
+        if (cancelled) return;
+        setLiveOrder(next);
+      } catch {
+        /* soft-fail */
+      } finally {
+        if (!cancelled) {
+          timer = window.setTimeout(() => {
+            void tick();
+          }, 8000);
+        }
+      }
+    };
+
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") void tick();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    void tick();
+    return () => {
+      cancelled = true;
+      if (timer !== null) window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [orderId]);
+
+  const trackingOrder = liveOrder ?? order;
+  const lines = trackingOrder
+    ? trackingOrder.items.map((item) => ({
         key: item.id,
         name: item.dishName,
         qty: item.quantity,
         lineTotal: item.lineTotal,
-        photo: orderMealPhoto(item.dishCode, order.kitchenId, (item as { imageUrl?: string | null; photoUrl?: string | null }).imageUrl ?? (item as { imageUrl?: string | null; photoUrl?: string | null }).photoUrl ?? null),
+        photo: orderMealPhoto(
+          item.dishCode,
+          trackingOrder.kitchenId,
+          (item as { imageUrl?: string | null; photoUrl?: string | null }).imageUrl ??
+            (item as { imageUrl?: string | null; photoUrl?: string | null }).photoUrl ??
+            null,
+        ),
         pack: `${item.quantity} serving${item.quantity === 1 ? "" : "s"}`,
       }))
     : bag.map(({ meal, qty }) => ({
@@ -4644,41 +4934,44 @@ function TrackOrderPage({ order, bag, stop }: {
         pack: meal.pack ?? `${qty} serving${qty === 1 ? "" : "s"}`,
       }));
   const bagSubtotal = bag.reduce((sum, line) => sum + line.meal.price * line.qty, 0);
-  const total = order?.total ?? checkoutTotalFromSubtotal(bagSubtotal);
-  // Prefer the order snapshot so later journey edits never rewrite a placed order's map.
-  const journeyFrom = order?.journeyFrom?.trim() || "";
-  const journeyTo = order?.journeyTo?.trim() || "";
-  // Show the exact saved pickup name (Bangalore) — do not rename for display.
-  const pickupStop = order?.pickupStopName?.trim() || stop.name || FIXED_PICKUP_POINT;
+  const total = trackingOrder?.total ?? checkoutTotalFromSubtotal(bagSubtotal);
+  const journeyFrom = trackingOrder?.journeyFrom?.trim() || "";
+  const journeyTo = trackingOrder?.journeyTo?.trim() || "";
+  const pickupStop =
+    trackingOrder?.pickupStopName?.trim() || stop.name || FIXED_PICKUP_POINT;
   const pickupDetail = stop.detail;
-  const orderNumber = order?.orderNumber ? `#${order.orderNumber}` : "—";
-  const summaryPath = orderId ? withOrderId(routes.orderSummary, orderId) : routes.orderSummary;
-  const status = order?.status;
+  const orderNumber = trackingOrder?.orderNumber
+    ? `#${trackingOrder.orderNumber}`
+    : "—";
+  const summaryPath = orderId
+    ? withOrderId(routes.orderSummary, orderId)
+    : routes.orderSummary;
+  const status = trackingOrder?.status;
   const badge = trackStatusBadge(status);
-  const timeline = buildTrackTimeline(status, order?.createdAt, pickupStop);
-  const journeyMissing = Boolean(order) && (!journeyFrom || !journeyTo);
+  const timeline = buildTrackTimeline(
+    status,
+    trackingOrder?.createdAt,
+    pickupStop,
+    trackingOrder?.updatedAt,
+  );
+  const journeyMissing = Boolean(trackingOrder) && (!journeyFrom || !journeyTo);
   const journeyPoints = resolveOrderJourneyPoints({
     journeyFrom: journeyFrom || null,
     journeyTo: journeyTo || null,
     pickupStopName: pickupStop,
   });
-  // Report all gaps; delivery route itself only needs From + Bangalore pickup.
   const missingCoords = missingJourneyCoordLabels({
     journeyFrom: journeyFrom || null,
     journeyTo: journeyTo || null,
     pickupStopName: pickupStop,
   });
 
-  const [courierGps, setCourierGps] = useState<GeoPoint | null>(null);
-  const [sawActiveGps, setSawActiveGps] = useState(false);
-  const [gpsMoved, setGpsMoved] = useState(false);
-  const lastCourierRef = useRef<GeoPoint | null>(null);
-
   const pollEligible = Boolean(orderId) && shouldPollOrderDeliveryGps(status);
 
   useEffect(() => {
     if (!pollEligible || !orderId || !getAccessToken()) {
       setCourierGps(null);
+      setCourierHeading(null);
       lastCourierRef.current = null;
       setGpsMoved(false);
       return;
@@ -4720,23 +5013,25 @@ function TrackOrderPage({ order, bag, stop }: {
         const response = await getOrderDeliveryLocation(orderId, ac.signal);
         if (cancelled || ac.signal.aborted) return;
 
+        setPartner(response.partner ?? null);
+
         const next = courierGpsFromDeliveryLocation(response);
         if (response.active && next) {
           setSawActiveGps(true);
           setGpsMoved(coordinatesMoved(lastCourierRef.current, next));
           lastCourierRef.current = next;
           setCourierGps(next);
+          setCourierHeading(response.headingDegrees);
         } else {
-          // active:false — clear immediately; never keep stale coords as live.
           lastCourierRef.current = null;
           setGpsMoved(false);
           setCourierGps(null);
+          setCourierHeading(null);
         }
       } catch (err) {
         if (cancelled || ac.signal.aborted || isAbortLikeError(err)) {
           return;
         }
-        // Soft-fail network/API errors: keep page usable; do not surface abort banners.
       } finally {
         if (inFlight === ac) inFlight = null;
         if (!cancelled) scheduleNext();
@@ -4773,6 +5068,20 @@ function TrackOrderPage({ order, bag, stop }: {
     sawActiveOnce: sawActiveGps,
   });
   const partnerNote = partnerGpsStatusMessage(gpsUiState, gpsMoved);
+  const partnerTitle = partnerGpsHeadline(gpsUiState);
+  const partnerName = partner?.displayName?.trim() || "Delivery partner";
+  const partnerPhone = partner?.phone?.trim() || "";
+  const partnerTel = partnerPhone
+    ? partnerPhone.startsWith("+")
+      ? partnerPhone
+      : `+${partnerPhone.replace(/[^\d]/g, "")}`
+    : "";
+  const etaText =
+    routeDurationSeconds != null ? formatEtaMinutes(routeDurationSeconds) : null;
+  const distanceText =
+    routeDistanceMeters != null ? formatDistanceKm(routeDistanceMeters) : null;
+  const outForDelivery =
+    status === "ready_for_pickup" || gpsUiState === "live";
 
   return (
     <main className="ck-main ck-track-order-main">
@@ -4827,27 +5136,73 @@ function TrackOrderPage({ order, bag, stop }: {
             ) : null}
           </section>
 
-          <section className="ck-track-partner">
+          <section className={`ck-track-partner${gpsUiState === "live" ? " is-live" : ""}`}>
             <img src={a.imgRedHattedDeliveryRiderWithParcel1} alt="" />
             <span>
               <small>Delivery partner</small>
-              <strong>Arun Kumar</strong>
-              <small className="ck-track-rating">★ 4.8&nbsp; | &nbsp;1,250+ deliveries</small>
+              <strong>{partnerName}</strong>
+              {etaText || distanceText ? (
+                <small className="ck-track-partner-metrics">
+                  {etaText ? `ETA ${etaText}` : null}
+                  {etaText && distanceText ? " · " : null}
+                  {distanceText ? `${distanceText} away` : null}
+                </small>
+              ) : null}
               <small className="ck-track-partner-note">{partnerNote}</small>
             </span>
-            <a href="tel:+919876543210" aria-label="Call delivery partner"><PhoneIcon /></a>
+            {partnerTel ? (
+              <a href={`tel:${partnerTel}`} aria-label={`Call ${partnerName}`}>
+                <PhoneIcon />
+              </a>
+            ) : (
+              <span className="ck-track-partner-call-disabled" aria-label="Phone number unavailable">
+                <PhoneIcon />
+              </span>
+            )}
           </section>
         </aside>
 
-        <TrackOrderMap
-          points={journeyPoints}
-          fromLabel={journeyFrom || "—"}
-          toLabel={journeyTo || "—"}
-          pickupLabel={pickupStop}
-          missingCoordLabels={missingCoords}
-          journeyMissing={journeyMissing}
-          courierGps={courierGps}
-        />
+        <div className="ck-track-map-column">
+          <TrackOrderMap
+            points={journeyPoints}
+            fromLabel={journeyFrom || "—"}
+            toLabel={journeyTo || "—"}
+            pickupLabel={pickupStop}
+            missingCoordLabels={missingCoords}
+            journeyMissing={journeyMissing}
+            courierGps={courierGps}
+            courierHeadingDegrees={courierHeading}
+            trackingLive={gpsUiState === "live"}
+            onRouteMetrics={({ distanceMeters, durationSeconds }) => {
+              setRouteDistanceMeters(distanceMeters);
+              setRouteDurationSeconds(durationSeconds);
+            }}
+          />
+
+          <section className="ck-track-rider-sheet" aria-label="Delivery partner status">
+            <img src={a.imgRedHattedDeliveryRiderWithParcel1} alt="" />
+            <div>
+              <strong>{outForDelivery ? partnerTitle : partnerName}</strong>
+              <p>
+                {gpsUiState === "live"
+                  ? "Your order is on the way to the pickup point."
+                  : partnerNote}
+              </p>
+              {etaText || distanceText ? (
+                <small>
+                  {etaText ? `ETA ${etaText}` : null}
+                  {etaText && distanceText ? " · " : null}
+                  {distanceText ? `${distanceText} away` : null}
+                </small>
+              ) : null}
+            </div>
+            {partnerTel ? (
+              <a href={`tel:${partnerTel}`} aria-label={`Call ${partnerName}`} className="ck-track-rider-call">
+                <PhoneIcon />
+              </a>
+            ) : null}
+          </section>
+        </div>
       </div>
 
       <ol className="ck-track-timeline" aria-label="Order tracking timeline">
@@ -4863,12 +5218,12 @@ function TrackOrderPage({ order, bag, stop }: {
             }
           >
             <span aria-hidden="true">
-              {stage.state === "complete" ? (
+              {stage.state === "complete" || stage.id === "confirmed" ? (
                 <CheckIcon />
-              ) : stage.id === "on_the_way" ? (
+              ) : stage.id === "out_for_delivery" ? (
                 <DeliveryIcon />
-              ) : stage.id === "arriving" ? (
-                <BusIcon />
+              ) : stage.id === "delivered" ? (
+                <BagIcon />
               ) : stage.id === "preparing" ? (
                 <BagIcon />
               ) : (
@@ -5920,7 +6275,11 @@ function EditJourney({
               <button
                 type="button"
                 aria-label="Previous month"
-                onClick={() => setViewMonth(new Date(viewMonth.getFullYear(), viewMonth.getMonth() - 1, 1))}
+                disabled={!canGoPrevMonth}
+                onClick={() => {
+                  if (!canGoPrevMonth) return;
+                  setViewMonth(new Date(viewMonth.getFullYear(), viewMonth.getMonth() - 1, 1));
+                }}
               >
                 ‹
               </button>
