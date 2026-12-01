@@ -4886,21 +4886,20 @@
     right: auto;
   }
 
-  .ck-ef-row .ck-ef--text:first-child .ck-suggest {
-    left: 0;
-    right: auto;
-    width: calc(200% + 80px);
-    max-width: none;
+  /* Edit journey From/To stack full-width on mobile — keep Recent searches
+     inside the field / screen (do not use the desktop 200% span). */
+  .ck-ef--text .ck-suggest {
     min-width: 0;
-    z-index: 60;
   }
 
+  .ck-ef-row .ck-ef--text:first-child .ck-suggest,
   .ck-ef-row .ck-ef--text:last-child .ck-suggest {
-    left: calc(-100% - 80px);
-    right: auto;
-    width: calc(200% + 80px);
-    max-width: none;
+    left: 0;
+    right: 0;
+    width: 100%;
+    max-width: 100%;
     min-width: 0;
+    box-sizing: border-box;
     z-index: 60;
   }
 
@@ -11518,7 +11517,8 @@
 
 @media print {
   @page {
-    margin: 0;
+    size: A4;
+    margin: 10mm;
   }
 
   .ck-mobile-complete-pickup-time {
@@ -11544,10 +11544,49 @@
 
   .ck-order-actions,
   .ck-mobile-complete-actions,
+  .ck-mobile-invoice-actions,
+  .ck-mobile-invoice-share-message,
+  .ck-mobile-invoice-header,
+  .ck-mobile-invoice-success,
   .ck-header,
   .ck-journey,
   .ck-footer {
     display: none !important;
+  }
+
+  /* Full-page aligned mobile invoice for Save as PDF / print fallback. */
+  .ck-page--checkout:has(.ck-mobile-invoice) {
+    background: #fff !important;
+  }
+
+  .ck-page--checkout:has(.ck-mobile-invoice) > .ck-header,
+  .ck-page--checkout:has(.ck-mobile-invoice) > .ck-journey,
+  .ck-page--checkout:has(.ck-mobile-invoice) > .ck-footer {
+    display: none !important;
+  }
+
+  .ck-mobile-invoice {
+    box-sizing: border-box !important;
+    width: 100% !important;
+    max-width: none !important;
+    min-height: auto !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    background: #fff !important;
+  }
+
+  .ck-mobile-invoice-card {
+    box-sizing: border-box !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    margin: 0 !important;
+    padding: 8mm !important;
+    border: 0 !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+    background: #fff !important;
+    break-inside: avoid;
+    page-break-inside: avoid;
   }
 }
 

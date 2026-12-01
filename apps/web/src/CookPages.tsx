@@ -667,7 +667,14 @@ export function CookPages({ path }: { path: string }) {
       setBagAddedToast(null);
     }
     activeKitchenIdRef.current = kitchenId;
-    setKitchenGate("loading");
+    // Open the kitchen menu immediately when we already know the kitchen identity
+    // (static fallback). API confirmation continues in the background.
+    if (fallback) {
+      setMenuKitchen(fallback);
+      setKitchenGate("ready");
+    } else {
+      setKitchenGate("loading");
+    }
 
     const controller = new AbortController();
 
@@ -774,8 +781,12 @@ export function CookPages({ path }: { path: string }) {
   const onMenu = menuPage || mealDetail;
   const routeKitchenResolved =
     kitchenRoute !== null && activeKitchenIdRef.current === kitchenRoute.kitchenId;
+  const kitchenHasImmediateFallback =
+    kitchenRoute !== null && Boolean(getMenuKitchenFallback(kitchenRoute.kitchenId));
+  // Don't flash "Loading kitchen…" when a known kitchen can render immediately.
   const kitchenFlowLoading =
     kitchenRoute !== null &&
+    !kitchenHasImmediateFallback &&
     (!routeKitchenResolved || kitchenGate === "loading" || kitchenGate === "idle");
   const kitchenFlowBlocked =
     routeKitchenResolved && kitchenGate === "blocked";
@@ -4605,8 +4616,9 @@ function MobileOrderInvoice({
   paymentMethod: PaymentMethod;
 }) {
   const { kitchen, routes } = useKitchenFlow();
-
+  const invoiceCardRef = useRef<HTMLElement | null>(null);
   const [shareMessage, setShareMessage] = useState("");
+  const [pdfBusy, setPdfBusy] = useState(false);
   const [invoiceGeneratedAt, setInvoiceGeneratedAt] = useState(() => new Date());
   const subtotal = order?.subtotal ?? bag.reduce((sum, line) => sum + line.meal.price * line.qty, 0);
   const itemCount = order?.itemCount ?? bag.reduce((sum, line) => sum + line.qty, 0);
@@ -4627,26 +4639,42 @@ function MobileOrderInvoice({
     minute: "2-digit",
   });
 
-  function printInvoice() {
+  async function downloadInvoice() {
+    const card = invoiceCardRef.current;
+    if (!card || pdfBusy) return;
     setInvoiceGeneratedAt(new Date());
-    window.requestAnimationFrame(() => window.print());
+    setPdfBusy(true);
+    setShareMessage("");
+    try {
+      const { downloadInvoicePdf } = await import("./lib/invoicePdf");
+      await downloadInvoicePdf(card, orderNumber);
+    } catch {
+      // Fallback: system print (CSS hides action buttons).
+      window.print();
+    } finally {
+      setPdfBusy(false);
+    }
   }
 
   async function shareInvoice() {
-    if (!navigator.share) {
-      setShareMessage("Sharing isn't available on this device.");
-      return;
-    }
-
+    const card = invoiceCardRef.current;
+    if (!card || pdfBusy) return;
+    setInvoiceGeneratedAt(new Date());
+    setPdfBusy(true);
+    setShareMessage("");
     try {
-      await navigator.share({
-        title: "Aahaa Order Invoice",
-        text: `Your Aahaa order invoice (#${orderNumber}).`,
-      });
-      setShareMessage("");
+      const { shareInvoicePdf } = await import("./lib/invoicePdf");
+      const result = await shareInvoicePdf(card, orderNumber);
+      if (result === "downloaded") {
+        setShareMessage("PDF downloaded — sharing files isn’t available on this device.");
+      } else if (result === "unsupported") {
+        setShareMessage("PDF ready — open the downloaded file to share.");
+      }
     } catch (error) {
       if (error instanceof DOMException && error.name === "AbortError") return;
-      setShareMessage("Unable to share the invoice. Please try again.");
+      setShareMessage("Unable to share the invoice PDF. Please try Download invoice.");
+    } finally {
+      setPdfBusy(false);
     }
   }
 
@@ -4658,7 +4686,7 @@ function MobileOrderInvoice({
         </button>
         <span className="ck-wordmark">a<span className="ck-mark-aa">ahaa<SmileIcon /></span></span>
         <h1>Order Invoice</h1>
-        <button type="button" aria-label="Share invoice" onClick={() => void shareInvoice()}><ShareIcon /></button>
+        <button type="button" aria-label="Share invoice" disabled={pdfBusy} onClick={() => void shareInvoice()}><ShareIcon /></button>
       </header>
 
       <section className="ck-mobile-invoice-success">
@@ -4671,7 +4699,7 @@ function MobileOrderInvoice({
         <NoteIcon />
       </section>
 
-      <article className="ck-mobile-invoice-card">
+      <article ref={invoiceCardRef} className="ck-mobile-invoice-card">
         <header className="ck-mobile-invoice-brand">
           <strong>aahaa<span>⌣</span></strong>
           <div><b>TAX INVOICE</b><small>Homemade Food For Your Journey</small></div>
@@ -4716,8 +4744,8 @@ function MobileOrderInvoice({
       </article>
 
       <div className="ck-mobile-invoice-actions">
-        <button type="button" onClick={printInvoice}><DownloadIcon />Download invoice</button>
-        <button type="button" onClick={() => void shareInvoice()}><ShareIcon />Share invoice</button>
+        <button type="button" disabled={pdfBusy} onClick={() => void downloadInvoice()}><DownloadIcon />{pdfBusy ? "Preparing…" : "Download invoice"}</button>
+        <button type="button" disabled={pdfBusy} onClick={() => void shareInvoice()}><ShareIcon />Share invoice</button>
       </div>
       {shareMessage ? <p className="ck-mobile-invoice-share-message" role="status">{shareMessage}</p> : null}
     </main>
