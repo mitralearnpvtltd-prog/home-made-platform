@@ -4371,13 +4371,15 @@ function OrderSummaryPage({
   const date = order?.journeyDate
     ? formatBarDate(new Date(`${order.journeyDate}T12:00:00`))
     : formatBarDate(journey.date);
-  const paymentLabel = paymentMethod === "google-pay"
-    ? "Google Pay"
-    : paymentMethod === "phonepe"
-      ? "PhonePe"
-      : paymentMethod === "paytm"
-        ? "Paytm"
-        : "UPI";
+  const paymentLabel = order?.paymentMethod === "cash_on_delivery"
+    ? "Cash on Delivery"
+    : paymentMethod === "google-pay"
+      ? "Google Pay"
+      : paymentMethod === "phonepe"
+        ? "PhonePe"
+        : paymentMethod === "paytm"
+          ? "Paytm"
+          : "UPI";
   const collectorName = order?.collectorName ?? pickupName;
   const collectorPhone = order?.collectorPhone ?? pickupPhone;
   const pickupStop = order?.pickupStopName ?? stop.name;
@@ -4673,13 +4675,15 @@ function MobileOrderInvoice({
   const total = order?.total ?? checkoutTotalFromSubtotal(subtotal);
   const orderNumber = order?.orderNumber ?? "—";
   const orderId = order?.id ?? orderIdFromLocationSearch() ?? readActiveOrderId();
-  const paymentLabel = paymentMethod === "google-pay"
-    ? "Google Pay"
-    : paymentMethod === "phonepe"
-      ? "PhonePe"
-      : paymentMethod === "paytm"
-        ? "Paytm"
-        : "UPI";
+  const paymentLabel = order?.paymentMethod === "cash_on_delivery"
+    ? "Cash on Delivery"
+    : paymentMethod === "google-pay"
+      ? "Google Pay"
+      : paymentMethod === "phonepe"
+        ? "PhonePe"
+        : paymentMethod === "paytm"
+          ? "Paytm"
+          : "UPI";
   const invoiceDate = journey.date.toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" });
   const invoiceGeneratedTime = invoiceGeneratedAt.toLocaleTimeString("en-US", {
     hour: "numeric",

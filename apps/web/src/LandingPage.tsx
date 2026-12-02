@@ -867,8 +867,12 @@ function DesktopLanding({
         2026 Aahaa Pvt Ltd . All rights reserved.
       </p>
       <p className="lp-abs" style={{ left: 1089, top: 5271, zIndex: 2, display: "flex", gap: 24, margin: 0, color: "#a68882", fontSize: 17, lineHeight: 1.09 }}>
-        <span>Privacy Policy</span>
-        <span>Terms & Conditions</span>
+        <button type="button" onClick={() => navigate(PATHS.privacy)} style={{ border: 0, padding: 0, background: "transparent", color: "inherit", font: "inherit", cursor: "pointer" }}>
+          Privacy Policy
+        </button>
+        <button type="button" onClick={() => navigate(PATHS.terms)} style={{ border: 0, padding: 0, background: "transparent", color: "inherit", font: "inherit", cursor: "pointer" }}>
+          Terms of Service
+        </button>
       </p>
     </main>
   );
@@ -1852,8 +1856,12 @@ function FigmaMobileLanding() {
       </div>
       <div className="mlp-abs" style={{ left: "50%", top: Y(3670), width: 252, transform: "translateX(-50%)", display: "flex", flexDirection: "column", alignItems: "center", gap: 8, zIndex: 1 }}>
         <div className="mlp-row" style={{ gap: 12, color: "#a68882", fontSize: 12, lineHeight: 1.09 }}>
-          <span>Privacy Policy</span>
-          <span>Terma & Conditions</span>
+          <button type="button" onClick={() => navigate(PATHS.privacy)} style={{ border: 0, padding: 0, background: "transparent", color: "inherit", font: "inherit", cursor: "pointer" }}>
+            Privacy Policy
+          </button>
+          <button type="button" onClick={() => navigate(PATHS.terms)} style={{ border: 0, padding: 0, background: "transparent", color: "inherit", font: "inherit", cursor: "pointer" }}>
+            Terms of Service
+          </button>
         </div>
         <p className="mlp-row" style={{ gap: 12, margin: 0, color: "#a68882", fontSize: 12, lineHeight: 1.09 }}>
           <img src={a.imgCopyrightStreamlineSolarAr} width={20} height={20} alt="" />
