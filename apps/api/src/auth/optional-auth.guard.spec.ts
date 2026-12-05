@@ -1,10 +1,18 @@
-import { ExecutionContext, UnauthorizedException } from '@nestjs/common';
+import {
+  ExecutionContext,
+  UnauthorizedException,
+} from '@nestjs/common';
 import { AuthService } from './auth.service';
 import { OptionalAuthGuard } from './optional-auth.guard';
 
 function context(authorization?: string) {
-  const request: { headers: Record<string, string>; authUser?: unknown } = {
-    headers: authorization ? { authorization } : {},
+  const headers: Record<string, string> = {};
+  if (authorization) headers.authorization = authorization;
+  const request: {
+    headers: Record<string, string>;
+    authUser?: unknown;
+  } = {
+    headers,
   };
   const executionContext = {
     switchToHttp: () => ({ getRequest: () => request }),
@@ -59,4 +67,5 @@ describe('OptionalAuthGuard', () => {
     );
     expect(request.request.authUser).toBeUndefined();
   });
+
 });

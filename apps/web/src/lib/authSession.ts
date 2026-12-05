@@ -45,6 +45,10 @@ export function setAuthSession(session: AuthSession): void {
   localStorage.setItem(REFRESH_TOKEN_KEY, session.refreshToken);
 }
 
+export function hasAuthSession(): boolean {
+  return Boolean(getAccessToken());
+}
+
 export function clearAuthSession(): void {
   localStorage.removeItem(ACCESS_TOKEN_KEY);
   localStorage.removeItem(REFRESH_TOKEN_KEY);
@@ -69,16 +73,20 @@ export function readCachedProfile(): AuthProfile | null {
   }
 }
 
-export function persistAuth(response: AuthResponse): AuthProfile {
-  setAuthSession(response.session);
-  cacheProfile(response.profile);
+function cacheProfileAndMergeGuestCart(profile: AuthProfile): AuthProfile {
+  cacheProfile(profile);
   // Fire-and-forget: transfer guest Meal Bag into the signed-in cart when present.
   void import("./guestCart")
     .then(({ mergeGuestCartToServer }) => mergeGuestCartToServer())
     .catch(() => {
       // Guest merge is best-effort; Meal Bag UI still works from server cart.
     });
-  return response.profile;
+  return profile;
+}
+
+export function persistAuth(response: AuthResponse): AuthProfile {
+  setAuthSession(response.session);
+  return cacheProfileAndMergeGuestCart(response.profile);
 }
 
 /**

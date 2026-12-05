@@ -14,9 +14,9 @@ export class OptionalAuthGuard implements CanActivate {
   async canActivate(context: ExecutionContext): Promise<boolean> {
     const request = context.switchToHttp().getRequest<AuthedRequest>();
     const header = request.headers.authorization;
-    if (!header?.startsWith('Bearer ')) return true;
-
-    const accessToken = header.slice('Bearer '.length).trim();
+    const accessToken = header?.startsWith('Bearer ')
+      ? header.slice('Bearer '.length).trim()
+      : null;
     if (!accessToken) return true;
 
     try {

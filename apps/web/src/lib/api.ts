@@ -14,7 +14,7 @@ export type ApiRequestOptions = {
   body?: unknown;
   headers?: HeadersInit;
   signal?: AbortSignal;
-  /** When true, attach the stored bearer access token if present. */
+  /** When true, attach the stored bearer token. */
   auth?: boolean;
   onResponse?: (response: Response) => void;
 };
@@ -109,24 +109,25 @@ export async function apiRequest<T>(
 
   if (auth && !requestHeaders.has("Authorization")) {
     const token = getAccessToken();
-    if (token) {
-      requestHeaders.set("Authorization", `Bearer ${token}`);
-    }
+    if (token) requestHeaders.set("Authorization", `Bearer ${token}`);
   }
 
-  let response: Response;
-  try {
-    response = await fetch(buildUrl(path), {
-      method,
-      headers: requestHeaders,
-      body: body === undefined ? undefined : JSON.stringify(body),
-      signal,
-    });
-  } catch (error) {
-    const message =
-      error instanceof Error ? error.message : "Network request failed";
-    throw new ApiError(`Unable to reach the API: ${message}`, 0, error);
-  }
+  const sendRequest = async (): Promise<Response> => {
+    try {
+      return await fetch(buildUrl(path), {
+        method,
+        headers: new Headers(requestHeaders),
+        body: body === undefined ? undefined : JSON.stringify(body),
+        signal,
+      });
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : "Network request failed";
+      throw new ApiError(`Unable to reach the API: ${message}`, 0, error);
+    }
+  };
+
+  const response = await sendRequest();
 
   onResponse?.(response);
 
@@ -293,6 +294,10 @@ export type AuthResponse = {
   session: AuthSessionPayload;
 };
 
+export type CustomerAuthResponse = AuthResponse;
+
+export type AdminAuthResponse = AuthResponse;
+
 export type SendOtpResponse = {
   ok: true;
   cooldownSeconds: number;
@@ -328,8 +333,8 @@ export function registerAccount(body: {
   otp: string;
   termsAccepted: true;
   termsVersion: string;
-}): Promise<AuthResponse> {
-  return apiRequest<AuthResponse>("/auth/register", {
+}): Promise<CustomerAuthResponse> {
+  return apiRequest<CustomerAuthResponse>("/auth/register", {
     method: "POST",
     body,
   });
@@ -342,8 +347,8 @@ export function getCustomerTermsVersion(): Promise<{ termsVersion: string }> {
 export function loginAccount(body: {
   phone: string;
   otp: string;
-}): Promise<AuthResponse> {
-  return apiRequest<AuthResponse>("/auth/login", {
+}): Promise<CustomerAuthResponse> {
+  return apiRequest<CustomerAuthResponse>("/auth/login", {
     method: "POST",
     body,
   });
@@ -352,8 +357,8 @@ export function loginAccount(body: {
 export function loginAdminAccount(body: {
   phone: string;
   otp: string;
-}): Promise<AuthResponse> {
-  return apiRequest<AuthResponse>("/auth/admin/login", {
+}): Promise<AdminAuthResponse> {
+  return apiRequest<AdminAuthResponse>("/auth/admin/login", {
     method: "POST",
     body,
   });

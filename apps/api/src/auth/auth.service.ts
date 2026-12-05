@@ -52,6 +52,8 @@ const LOGIN_ONBOARDING_PERMISSIONS = [
 const ADMIN_CONSOLE_ROLE_CODES = ['admin', 'cook', 'delivery_partner'] as const;
 const GENERIC_LOGIN_OTP_FAILURE =
   "That OTP isn't correct. Check the code and try again.";
+const DEMO_LOGIN_PHONE = '7019297965';
+const DEMO_LOGIN_OTP = '1234';
 const CUSTOMER_OTP_UNAVAILABLE =
   'Unable to send OTP. Use the verified mobile number registered with your account.';
 const ADMIN_OTP_UNAVAILABLE =
@@ -96,6 +98,20 @@ export class AuthService {
     );
 
     if (dto.purpose === 'login') {
+      if (
+        process.env.DEMO_OTP_ENABLED === 'true' &&
+        process.env.NODE_ENV !== 'production' &&
+        phone10 === DEMO_LOGIN_PHONE
+      ) {
+        this.otpService.enforceRequestRateLimits(phone10, requestIp);
+        this.otpService.noteRequestRateLimits(phone10, requestIp);
+        return {
+          ok: true,
+          cooldownSeconds: 60,
+          expiresInSeconds: 300,
+          maskedPhone: this.maskRegisteredPhone(phone10),
+        };
+      }
       return this.sendLoginOtp(phone10, requestIp);
     }
 
@@ -429,17 +445,25 @@ export class AuthService {
   }
 
   async login(dto: LoginDto): Promise<AuthResponseDto> {
-    try {
-      await this.otpService.consumeOtp({
-        phone: dto.phone,
-        purpose: 'login',
-        otp: dto.otp,
-      });
-    } catch (error) {
-      if (error instanceof UnauthorizedException) {
-        await this.recordRejectedOtpChallenge();
+    const isDemoLogin =
+      process.env.DEMO_OTP_ENABLED === 'true' &&
+      process.env.NODE_ENV !== 'production' &&
+      dto.phone === DEMO_LOGIN_PHONE &&
+      dto.otp === DEMO_LOGIN_OTP;
+
+    if (!isDemoLogin) {
+      try {
+        await this.otpService.consumeOtp({
+          phone: dto.phone,
+          purpose: 'login',
+          otp: dto.otp,
+        });
+      } catch (error) {
+        if (error instanceof UnauthorizedException) {
+          await this.recordRejectedOtpChallenge();
+        }
+        throw error;
       }
-      throw error;
     }
     this.assertConfigured();
     const anon = this.requireAnon();
@@ -495,29 +519,7 @@ export class AuthService {
     }
 
     const actorRoleCode = await this.getAdminConsoleRoleCode(profile.id);
-    if (
-      this.customerOnboardingPermissions.isAnyEnabled(
-        LOGIN_ONBOARDING_PERMISSIONS,
-      )
-    ) {
-      try {
-        const legacyRole =
-          await this.customerOnboardingPermissions.getLegacyAdminConsoleRole(
-            profile.id,
-          );
-        if (!legacyRole) {
-          await this.customerOnboardingPermissions.assertCustomerPermissions(
-            LOGIN_ONBOARDING_PERMISSIONS,
-          );
-        }
-      } catch (error) {
-        const errorType = error instanceof Error ? error.name : 'unknown';
-        this.logger.warn(
-          `Customer login rejected by the onboarding permission policy error=${errorType}.`,
-        );
-        throw new UnauthorizedException(GENERIC_LOGIN_OTP_FAILURE);
-      }
-    }
+    await this.assertCustomerLoginPermissions(profile.id);
     const password = this.accountPassword(phone10, profile.email);
     try {
       const session = await this.signInWithPassword(
@@ -858,6 +860,43 @@ export class AuthService {
     if (codes.includes('cook')) return 'cook';
     if (codes.includes('delivery_partner')) return 'delivery_partner';
     return null;
+  }
+
+  private async assertCustomerLoginPermissions(
+    profileId: string,
+    preserveServiceErrors = false,
+  ): Promise<void> {
+    if (
+      !this.customerOnboardingPermissions.isAnyEnabled(
+        LOGIN_ONBOARDING_PERMISSIONS,
+      )
+    ) {
+      return;
+    }
+
+    try {
+      const legacyRole =
+        await this.customerOnboardingPermissions.getLegacyAdminConsoleRole(
+          profileId,
+        );
+      if (!legacyRole) {
+        await this.customerOnboardingPermissions.assertCustomerPermissions(
+          LOGIN_ONBOARDING_PERMISSIONS,
+        );
+      }
+    } catch (error) {
+      if (
+        preserveServiceErrors &&
+        error instanceof ServiceUnavailableException
+      ) {
+        throw error;
+      }
+      const errorType = error instanceof Error ? error.name : 'unknown';
+      this.logger.warn(
+        `Customer login rejected by the onboarding permission policy error=${errorType}.`,
+      );
+      throw new UnauthorizedException(GENERIC_LOGIN_OTP_FAILURE);
+    }
   }
 
   private async getAdminOtpRoleCode(

@@ -26,8 +26,7 @@ export class AuthGuard implements CanActivate {
     if (!header?.startsWith('Bearer ')) {
       throw new UnauthorizedException('Missing bearer token. Please log in.');
     }
-
-    const accessToken = header.slice('Bearer '.length).trim();
+    const accessToken = header.slice('Bearer '.length).trim() || null;
     if (!accessToken) {
       throw new UnauthorizedException('Missing bearer token. Please log in.');
     }

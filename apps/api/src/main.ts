@@ -25,7 +25,6 @@ async function bootstrap() {
   app.setGlobalPrefix(apiPrefix);
   app.enableCors({
     origin: corsOrigins,
-    credentials: true,
     exposedHeaders: ['X-Admin-Audit-Outcome'],
   });
   app.useGlobalPipes(

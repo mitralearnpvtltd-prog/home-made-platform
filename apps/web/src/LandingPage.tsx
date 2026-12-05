@@ -56,6 +56,10 @@ function onSectionNav(event: MouseEvent<HTMLAnchorElement>, section: "why" | "ho
 
 const faqs = getFaqsForSurface("landing");
 
+function navigateToCustomerLogin() {
+  navigate(PATHS.login);
+}
+
 const FROM_CITIES = [
   { name: "Bengalure", region: "Karnataka" },
   { name: "Hyderabad", region: "Telangana" },
@@ -217,7 +221,7 @@ function DesktopLandingPage() {
   return (
     <div className="lp-root">
       <div className="lp-scale">
-        <DesktopLanding openFaq={openFaq} setOpenFaq={setOpenFaq} journey={journey} onLogin={() => navigate(PATHS.login)} />
+        <DesktopLanding openFaq={openFaq} setOpenFaq={setOpenFaq} journey={journey} onLogin={navigateToCustomerLogin} />
       </div>
       <JourneyOverlay journey={journey} />
     </div>
@@ -1533,7 +1537,7 @@ function FigmaMobileLanding() {
           <span>aahaa</span>
         </div>
         <div className="mlp-row" style={{ gap: 20 }}>
-          <button className="mlp-login" type="button" onClick={() => navigate(PATHS.login)}>
+          <button className="mlp-login" type="button" onClick={navigateToCustomerLogin}>
             Log in
           </button>
           <div className="mlp-burger" aria-hidden="true">

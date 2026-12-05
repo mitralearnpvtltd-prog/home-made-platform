@@ -22,6 +22,10 @@ class EnvironmentVariables {
   NODE_ENV?: string;
 
   @IsOptional()
+  @IsIn(['true', 'false'])
+  DEMO_OTP_ENABLED?: string;
+
+  @IsOptional()
   @IsInt()
   @Min(1)
   @Max(65535)

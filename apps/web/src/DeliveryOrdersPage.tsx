@@ -6,7 +6,7 @@ import {
   listDeliveryAssignedOrders,
   type DeliveryAssignedOrder,
 } from "./lib/api";
-import { getAccessToken } from "./lib/authSession";
+import { hasAuthSession } from "./lib/authSession";
 import { navigate, PATHS } from "./navigation";
 
 export function canConfirmDeliveryCodCollection(order: {
@@ -105,7 +105,7 @@ export function DeliveryOrdersPage() {
   };
 
   useEffect(() => {
-    if (!getAccessToken()) {
+    if (!hasAuthSession()) {
       navigate(PATHS.login);
       return;
     }

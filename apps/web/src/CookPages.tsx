@@ -113,7 +113,7 @@ import {
   SUPPORT_CHAT_QUESTIONS,
   UNSUPPORTED_SUPPORT_CHAT_ANSWER,
 } from "./supportChatContent";
-import { clearAuthSession, getAccessToken, readCachedProfile, cacheProfile } from "./lib/authSession";
+import { clearAuthSession, hasAuthSession, readCachedProfile, cacheProfile } from "./lib/authSession";
 import { cartToBagLines } from "./lib/cartMapping";
 import {
   customerMealCartPayload,
@@ -383,7 +383,7 @@ export function CookPages({ path }: { path: string }) {
     if (placingOrder) return;
     setPlaceOrderError("");
 
-    if (!getAccessToken()) {
+    if (!hasAuthSession()) {
       setPlaceOrderError("Please sign in to place your order. Your Meal Bag will be kept until you return.");
       navigate(PATHS.login);
       return;
@@ -540,10 +540,10 @@ export function CookPages({ path }: { path: string }) {
   }
 
   function addMeal(meal: Meal) {
-    const token = getAccessToken();
+    const signedIn = hasAuthSession();
     const kitchenId = activeKitchen.id;
 
-    if (!token) {
+    if (!signedIn) {
       // Guests keep a session Meal Bag (no login forced). Merged after login.
       addMealAsGuest(meal, kitchenId);
       return;
@@ -587,8 +587,8 @@ export function CookPages({ path }: { path: string }) {
     const existing = bag.find((line) => line.meal.id === id);
     const increasing = Boolean(existing && qty > existing.qty);
 
-    const token = getAccessToken();
-    if (!token) {
+    const signedIn = hasAuthSession();
+    if (!signedIn) {
       if (increasing && existing) {
         showBagAddedToast(existing.meal);
       }
@@ -684,7 +684,7 @@ export function CookPages({ path }: { path: string }) {
     const controller = new AbortController();
 
     // Signed-in passengers: restore persisted Meal Bag; never wipe a guest bag silently.
-    if (getAccessToken()) {
+    if (hasAuthSession()) {
       void (async () => {
         const mergeResult = await mergeGuestCartToServer();
         if (controller.signal.aborted) return;
@@ -814,7 +814,7 @@ export function CookPages({ path }: { path: string }) {
       (paymentReturnPage || paymentStatusPage) &&
       activeOrder?.paymentStatus !== "paid";
     if (activeOrder?.id === orderId && !mustRefreshPayment) return;
-    if (!getAccessToken()) return;
+    if (!hasAuthSession()) return;
 
     const controller = new AbortController();
     void (async () => {
@@ -2228,9 +2228,9 @@ function KitchenMenu({
     setPickupName(cachedName);
     setPickupPhone(cachedPhone);
     setProfileError("");
-    setProfileLoading(Boolean(getAccessToken()));
+    setProfileLoading(hasAuthSession());
 
-    if (!getAccessToken()) return;
+    if (!hasAuthSession()) return;
 
     void getMyProfile()
       .then((profile) => {
@@ -3181,7 +3181,7 @@ function ConfirmPickupPage({
       setProfileMissing(!cachedName || !cachedPhone);
     }
 
-    if (!getAccessToken()) {
+    if (!hasAuthSession()) {
       setProfileMissing(!cachedName || !cachedPhone);
       return;
     }
@@ -3688,7 +3688,7 @@ function MobilePaymentStatusPage({
   // Confirm payment, then print immediately (callbacks via refs so parent re-renders
   // cannot cancel / restart the animation mid-print).
   useEffect(() => {
-    if (!orderId || !getAccessToken()) return;
+    if (!orderId || !hasAuthSession()) return;
 
     printStartedRef.current = false;
     let cancelled = false;
@@ -3999,7 +3999,7 @@ function PaymentReturnPage({
   const [verifiedOrder, setVerifiedOrder] = useState<Order | null>(order);
 
   useEffect(() => {
-    if (!orderId || !getAccessToken()) {
+    if (!orderId || !hasAuthSession()) {
       setStatus("failed");
       setMessage("Sign in again to verify this payment.");
       return;
@@ -4954,7 +4954,7 @@ function TrackOrderPage({ order, bag, stop }: {
 
   // Poll order status so the timeline advances without a full page refresh.
   useEffect(() => {
-    if (!orderId || !getAccessToken()) return;
+    if (!orderId || !hasAuthSession()) return;
     let cancelled = false;
     let timer: number | null = null;
 
@@ -5048,7 +5048,7 @@ function TrackOrderPage({ order, bag, stop }: {
   const pollEligible = Boolean(orderId) && shouldPollOrderDeliveryGps(status);
 
   useEffect(() => {
-    if (!pollEligible || !orderId || !getAccessToken()) {
+    if (!pollEligible || !orderId || !hasAuthSession()) {
       setCourierGps(null);
       setCourierHeading(null);
       lastCourierRef.current = null;
@@ -6795,16 +6795,19 @@ function AccountSidebar({
   );
 }
 
+async function clearCustomerSessionOnLogout(): Promise<void> {
+  clearAuthSession();
+}
+
 function useAuthenticatedProfile() {
   const cached = readCachedProfile();
   const [profile, setProfile] = useState<AuthProfile | null>(cached);
-  const [loading, setLoading] = useState(() => Boolean(getAccessToken()));
+  const [loading, setLoading] = useState(() => hasAuthSession());
   const [error, setError] = useState("");
-  const [signedIn, setSignedIn] = useState(() => Boolean(getAccessToken()));
+  const [signedIn, setSignedIn] = useState(() => hasAuthSession());
 
   useEffect(() => {
-    const token = getAccessToken();
-    if (!token) {
+    if (!hasAuthSession()) {
       setSignedIn(false);
       setProfile(null);
       setLoading(false);
@@ -7124,12 +7127,12 @@ function MyOrdersPage() {
   const [filter, setFilter] = useState<OrderFilter>("All Orders");
   const [mobileFilter, setMobileFilter] = useState<MobileOrderFilter>("All Orders");
   const [orders, setOrders] = useState<OrderListItem[]>([]);
-  const [loading, setLoading] = useState(() => Boolean(getAccessToken()));
+  const [loading, setLoading] = useState(() => hasAuthSession());
   const [error, setError] = useState("");
   const [notice, setNotice] = useState<{ type: "success" | "error"; message: string } | null>(null);
   const [pendingDelete, setPendingDelete] = useState<OrderListItem | null>(null);
   const [deleting, setDeleting] = useState(false);
-  const signedIn = Boolean(getAccessToken());
+  const signedIn = hasAuthSession();
   const filters: OrderFilter[] = ["All Orders", "Ongoing", "Delivered", "Cancelled"];
   const mobileFilters: MobileOrderFilter[] = ["All Orders", "Completed", "Cancelled"];
 
@@ -9561,8 +9564,9 @@ function MobileLogoutConfirm() {
           className="ck-mobile-logout-confirm"
           type="button"
           onClick={() => {
-            clearAuthSession();
-            navigate(PATHS.home);
+            void clearCustomerSessionOnLogout().finally(() =>
+              navigate(PATHS.home),
+            );
           }}
         >
           Log out
@@ -9673,8 +9677,9 @@ function LogoutPage() {
           <button
             type="button"
             onClick={() => {
-              clearAuthSession();
-              navigate(PATHS.home);
+              void clearCustomerSessionOnLogout().finally(() =>
+                navigate(PATHS.home),
+              );
             }}
           >
             Log out

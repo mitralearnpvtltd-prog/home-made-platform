@@ -15,6 +15,7 @@ type LoginOptions = {
   auditError?: Error;
   phoneConfirmed?: boolean;
   authPhone?: string | null;
+  profilePhone?: string;
   rolloutCodes?: string[];
   grantedPermissionCodes?: string[];
   profileMissing?: boolean;
@@ -24,7 +25,7 @@ function createLoginMocks(options: LoginOptions = {}) {
   const profile = {
     id: 'customer-profile-id',
     full_name: 'Existing Customer',
-    phone: '+919876543210',
+    phone: options.profilePhone ?? '+919876543210',
     email: 'customer@example.com',
     avatar_url: null,
   };
@@ -211,6 +212,171 @@ function createLoginMocks(options: LoginOptions = {}) {
 
 describe('AuthService.login', () => {
   const credentials = { phone: '9876543210', otp: '1234' };
+
+  const originalDemoOtpEnabled = process.env.DEMO_OTP_ENABLED;
+  const originalNodeEnv = process.env.NODE_ENV;
+
+  afterEach(() => {
+    if (originalDemoOtpEnabled === undefined) {
+      delete process.env.DEMO_OTP_ENABLED;
+    } else {
+      process.env.DEMO_OTP_ENABLED = originalDemoOtpEnabled;
+    }
+    if (originalNodeEnv === undefined) {
+      delete process.env.NODE_ENV;
+    } else {
+      process.env.NODE_ENV = originalNodeEnv;
+    }
+  });
+
+  it('accepts the exact demo phone and OTP only when enabled outside production', async () => {
+    process.env.DEMO_OTP_ENABLED = 'true';
+    process.env.NODE_ENV = 'development';
+    const mock = createLoginMocks({ profilePhone: '+917019297965' });
+
+    await expect(
+      mock.service.login({ phone: '7019297965', otp: '1234' }),
+    ).resolves.toMatchObject({ profile: { id: mock.profile.id } });
+
+    expect(mock.otpService.consumeOtp).not.toHaveBeenCalled();
+    expect(mock.signInWithPassword).toHaveBeenCalledTimes(1);
+  });
+
+  it('uses AquaSMS verification when the demo phone submits an incorrect OTP', async () => {
+    process.env.DEMO_OTP_ENABLED = 'true';
+    process.env.NODE_ENV = 'development';
+    const otpError = new UnauthorizedException(
+      "That OTP isn't correct. Check the code and try again.",
+    );
+    const mock = createLoginMocks({ otpError });
+
+    await expect(
+      mock.service.login({ phone: '7019297965', otp: '4321' }),
+    ).rejects.toBe(otpError);
+
+    expect(mock.otpService.consumeOtp).toHaveBeenCalledWith({
+      phone: '7019297965',
+      purpose: 'login',
+      otp: '4321',
+    });
+    expect(mock.signInWithPassword).not.toHaveBeenCalled();
+  });
+
+  it('uses AquaSMS verification for other phone numbers even with the demo OTP', async () => {
+    process.env.DEMO_OTP_ENABLED = 'true';
+    process.env.NODE_ENV = 'development';
+    const otpError = new UnauthorizedException(
+      "That OTP isn't correct. Check the code and try again.",
+    );
+    const mock = createLoginMocks({ otpError });
+
+    await expect(
+      mock.service.login({ phone: '7019297966', otp: '1234' }),
+    ).rejects.toBe(otpError);
+
+    expect(mock.otpService.consumeOtp).toHaveBeenCalledWith({
+      phone: '7019297966',
+      purpose: 'login',
+      otp: '1234',
+    });
+    expect(mock.signInWithPassword).not.toHaveBeenCalled();
+  });
+
+  it('uses AquaSMS verification when demo mode is disabled or running in production', async () => {
+    const otpError = new UnauthorizedException(
+      "That OTP isn't correct. Check the code and try again.",
+    );
+    const disabled = createLoginMocks({ otpError });
+    delete process.env.DEMO_OTP_ENABLED;
+    process.env.NODE_ENV = 'development';
+
+    await expect(
+      disabled.service.login({ phone: '7019297965', otp: '1234' }),
+    ).rejects.toBe(otpError);
+    expect(disabled.otpService.consumeOtp).toHaveBeenCalledTimes(1);
+
+    process.env.DEMO_OTP_ENABLED = 'true';
+    process.env.NODE_ENV = 'production';
+    const production = createLoginMocks({ otpError });
+    await expect(
+      production.service.login({ phone: '7019297965', otp: '1234' }),
+    ).rejects.toBe(otpError);
+    expect(production.otpService.consumeOtp).toHaveBeenCalledTimes(1);
+  });
+
+  it('returns a masked demo destination without sending an AquaSMS OTP', async () => {
+    process.env.DEMO_OTP_ENABLED = 'true';
+    process.env.NODE_ENV = 'development';
+    const mock = createLoginMocks();
+
+    await expect(
+      mock.service.sendOtp(
+        { phone: '7019297965', purpose: 'login' },
+        '127.0.0.1',
+      ),
+    ).resolves.toEqual({
+      ok: true,
+      cooldownSeconds: 60,
+      expiresInSeconds: 300,
+      maskedPhone: '+91 ******8822',
+    });
+
+    expect(mock.otpService.enforceRequestRateLimits).toHaveBeenCalledWith(
+      '7019297965',
+      '127.0.0.1',
+    );
+    expect(mock.otpService.noteRequestRateLimits).toHaveBeenCalledWith(
+      '7019297965',
+      '127.0.0.1',
+    );
+    expect(mock.otpService.assertResendAllowed).not.toHaveBeenCalled();
+    expect(mock.otpService.issueAndSendOtp).not.toHaveBeenCalled();
+  });
+
+  it('keeps AquaSMS OTP sending for other phone numbers', async () => {
+    process.env.DEMO_OTP_ENABLED = 'true';
+    process.env.NODE_ENV = 'development';
+    const mock = createLoginMocks();
+
+    await expect(
+      mock.service.sendOtp({ phone: '9876543210', purpose: 'login' }),
+    ).resolves.toMatchObject({
+      ok: true,
+      maskedPhone: '+91 ******3210',
+    });
+
+    expect(mock.otpService.issueAndSendOtp).toHaveBeenCalledWith({
+      phone: '9876543210',
+      purpose: 'login',
+      requestIp: undefined,
+    });
+  });
+
+  it.each([
+    ['disabled', undefined, 'development'],
+    ['production', 'true', 'production'],
+  ])(
+    'keeps normal registered-phone checks when demo mode is %s',
+    async (_mode, demoEnabled, nodeEnv) => {
+      if (demoEnabled === undefined) {
+        delete process.env.DEMO_OTP_ENABLED;
+      } else {
+        process.env.DEMO_OTP_ENABLED = demoEnabled;
+      }
+      process.env.NODE_ENV = nodeEnv;
+      const mock = createLoginMocks();
+
+      await expect(
+        mock.service.sendOtp({ phone: '7019297965', purpose: 'login' }),
+      ).rejects.toBeInstanceOf(BadRequestException);
+
+      expect(mock.otpService.assertResendAllowed).toHaveBeenCalledWith(
+        '7019297965',
+        'login',
+      );
+      expect(mock.otpService.issueAndSendOtp).not.toHaveBeenCalled();
+    },
+  );
 
   it('does not reset the password when Supabase rejects password sign-in', async () => {
     const mock = createLoginMocks({
@@ -601,4 +767,5 @@ describe('AuthService.login', () => {
       loggerError.mockRestore();
     }
   });
+
 });

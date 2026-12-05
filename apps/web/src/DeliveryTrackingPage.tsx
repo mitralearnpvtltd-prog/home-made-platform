@@ -7,7 +7,7 @@ import {
   stopDeliveryTracking,
   type DeliveryActiveTracking,
 } from "./lib/api";
-import { getAccessToken } from "./lib/authSession";
+import { hasAuthSession } from "./lib/authSession";
 import {
   GPS_POOR_ACCURACY_METERS,
   GPS_UPDATE_INTERVAL_MS,
@@ -241,7 +241,7 @@ export function DeliveryTrackingPage() {
   }, [clearWatch, uploadFix]);
 
   useEffect(() => {
-    if (!getAccessToken()) {
+    if (!hasAuthSession()) {
       navigate(PATHS.login);
       return;
     }

@@ -1,5 +1,5 @@
 import { addCartItem, clearCart, getCart, type Cart } from "./api";
-import { getAccessToken } from "./authSession";
+import { hasAuthSession } from "./authSession";
 
 /** Mirrors apps/api/src/cart/guest-merge.policy.ts */
 function evaluateGuestCartMerge(input: {
@@ -135,7 +135,7 @@ function guestItemCount(guest: GuestCart): number {
  * Never silently discards guest items on kitchen conflict — records a conflict instead.
  */
 export async function mergeGuestCartToServer(): Promise<"merged" | "conflict" | "noop" | "failed"> {
-  if (!getAccessToken()) return "noop";
+  if (!hasAuthSession()) return "noop";
   const guest = readGuestCart();
   if (!guest) {
     clearGuestCartConflict();
@@ -188,7 +188,7 @@ export function keepServerCartOverGuest(): void {
  * On failure, guest cart and conflict stay in sessionStorage for retry.
  */
 export async function replaceServerCartWithGuest(): Promise<Cart | null> {
-  if (!getAccessToken()) return null;
+  if (!hasAuthSession()) return null;
   const guest = readGuestCart();
   if (!guest) {
     clearGuestCartConflict();
