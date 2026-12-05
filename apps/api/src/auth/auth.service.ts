@@ -100,7 +100,6 @@ export class AuthService {
     if (dto.purpose === 'login') {
       if (
         process.env.DEMO_OTP_ENABLED === 'true' &&
-        process.env.NODE_ENV !== 'production' &&
         phone10 === DEMO_LOGIN_PHONE
       ) {
         this.otpService.enforceRequestRateLimits(phone10, requestIp);
@@ -447,7 +446,6 @@ export class AuthService {
   async login(dto: LoginDto): Promise<AuthResponseDto> {
     const isDemoLogin =
       process.env.DEMO_OTP_ENABLED === 'true' &&
-      process.env.NODE_ENV !== 'production' &&
       dto.phone === DEMO_LOGIN_PHONE &&
       dto.otp === DEMO_LOGIN_OTP;
 
