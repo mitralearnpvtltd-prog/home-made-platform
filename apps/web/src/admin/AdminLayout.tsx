@@ -1,5 +1,11 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { clearAuthSession, type AuthProfile } from "../lib/authSession";
+import {
+  clearAuthSession,
+  clearAuthSessionAndWait,
+  hasAuthSession,
+  type AuthProfile,
+} from "../lib/authSession";
+import { logoutAccount } from "../lib/api";
 import { navigate, PATHS } from "../navigation";
 import {
   adminNavLeafKey,
@@ -77,6 +83,8 @@ export function AdminLayout({
   const [menuOpen, setMenuOpen] = useState(false);
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
   const [headerSearch, setHeaderSearch] = useState("");
+  const [logoutError, setLogoutError] = useState("");
+  const [loggingOut, setLoggingOut] = useState(false);
   const menuRef = useRef<HTMLDivElement | null>(null);
   const headerSearchTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const foodMenuSearch = isFoodMenuPath(path);
@@ -167,9 +175,27 @@ export function AdminLayout({
     return () => document.removeEventListener("keydown", onKey);
   }, [navOpen]);
 
-  function logout() {
-    clearAuthSession();
-    navigate(PATHS.adminLogin);
+  async function logout() {
+    setLogoutError("");
+    setLoggingOut(true);
+    try {
+      await logoutAccount();
+      await clearAuthSessionAndWait();
+      navigate(PATHS.adminLogin);
+    } catch (error) {
+      if (!hasAuthSession()) {
+        clearAuthSession();
+        navigate(PATHS.adminLogin);
+      } else {
+        setLogoutError(
+          error instanceof Error
+            ? error.message
+            : "Unable to log out. Please try again.",
+        );
+      }
+    } finally {
+      setLoggingOut(false);
+    }
   }
 
   function toggleGroup(group: AdminNavGroup) {
@@ -360,6 +386,11 @@ export function AdminLayout({
               </button>
               {menuOpen ? (
                 <div className="ad-menu" role="menu">
+                  {logoutError ? (
+                    <p role="alert" className="ad-menu__error">
+                      {logoutError}
+                    </p>
+                  ) : null}
                   {hasAdminPathPermission(PATHS.adminSettings, permissions) ? (
                     <button
                       type="button"
@@ -372,8 +403,13 @@ export function AdminLayout({
                       Settings
                     </button>
                   ) : null}
-                  <button type="button" role="menuitem" onClick={logout}>
-                    Log out
+                  <button
+                    type="button"
+                    role="menuitem"
+                    disabled={loggingOut}
+                    onClick={() => void logout()}
+                  >
+                    {loggingOut ? "Logging out…" : "Log out"}
                   </button>
                 </div>
               ) : null}

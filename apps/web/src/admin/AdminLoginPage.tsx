@@ -132,7 +132,7 @@ export function AdminLoginPage() {
         phone: phone.replace(/\D/g, "").slice(0, 10),
         otp: code,
       });
-      persistAuth(result);
+      await persistAuth(result);
 
       try {
         await getAdminSession();

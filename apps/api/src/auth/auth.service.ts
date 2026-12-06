@@ -37,6 +37,7 @@ import type { UpdateProfileDto } from './dto/update-profile.dto';
 import {
   CustomerOnboardingPermissionService,
 } from './customer-onboarding-permission.service';
+import { AuthSessionService } from './auth-session.service';
 import { CustomerTermsService } from './customer-terms.service';
 import { OtpService } from './otp.service';
 
@@ -59,6 +60,10 @@ const CUSTOMER_OTP_UNAVAILABLE =
 const ADMIN_OTP_UNAVAILABLE =
   'Unable to send OTP. Use the verified mobile number registered with an admin account.';
 
+function isDemoOtpEnabled(): boolean {
+  return process.env.DEMO_OTP_ENABLED === 'true';
+}
+
 type OtpSendResponse = {
   ok: true;
   cooldownSeconds: number;
@@ -78,6 +83,7 @@ export class AuthService {
     private readonly auditService: AdminAuditService,
     private readonly customerOnboardingPermissions: CustomerOnboardingPermissionService,
     private readonly customerTerms: CustomerTermsService,
+    private readonly authSessions: AuthSessionService,
   ) {}
 
   /** Issues a hashed OTP challenge and sends it via AquaSMS. */
@@ -99,7 +105,7 @@ export class AuthService {
 
     if (dto.purpose === 'login') {
       if (
-        process.env.DEMO_OTP_ENABLED === 'true' &&
+        isDemoOtpEnabled() &&
         phone10 === DEMO_LOGIN_PHONE
       ) {
         this.otpService.enforceRequestRateLimits(phone10, requestIp);
@@ -299,6 +305,7 @@ export class AuthService {
       }
 
       const session = await this.signInWithPassword(anon, email, password);
+      await this.authSessions.createSession(profile.id, session);
       return { profile: this.toProfileDto(profile), session };
     }
 
@@ -445,7 +452,7 @@ export class AuthService {
 
   async login(dto: LoginDto): Promise<AuthResponseDto> {
     const isDemoLogin =
-      process.env.DEMO_OTP_ENABLED === 'true' &&
+      isDemoOtpEnabled() &&
       dto.phone === DEMO_LOGIN_PHONE &&
       dto.otp === DEMO_LOGIN_OTP;
 
@@ -532,6 +539,7 @@ export class AuthService {
         email: profile.email,
         avatar_url: profile.avatar_url,
       });
+      await this.authSessions.createSession(profile.id, session);
 
       if (actorRoleCode) {
         await this.recordAdminLogin(profile.id, actorRoleCode, 'success');
@@ -602,6 +610,7 @@ export class AuthService {
         profile.email,
         password,
       );
+      await this.authSessions.createSession(profile.id, session);
       await this.recordAdminLogin(profile.id, actorRoleCode, 'success');
       return { profile: this.toProfileDto(profile), session };
     } catch (error) {
@@ -648,6 +657,14 @@ export class AuthService {
     return this.toProfileDto(
       await this.upsertOwnProfile(accessToken, shell),
     );
+  }
+
+  refreshSession(refreshToken: string): Promise<AuthSessionDto> {
+    return this.authSessions.refreshSession(refreshToken);
+  }
+
+  logout(accessToken: string, userId: string): Promise<void> {
+    return this.authSessions.revokeSession(accessToken, userId);
   }
 
   async updateProfile(
@@ -760,6 +777,7 @@ export class AuthService {
         'Invalid or expired session. Please log in again.',
       );
     }
+    await this.authSessions.assertActiveSession(accessToken, data.user.id);
     return data.user;
   }
 

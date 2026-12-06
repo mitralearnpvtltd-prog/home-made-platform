@@ -23,6 +23,7 @@ import { UpdateProfileDto } from './dto/update-profile.dto';
 import { CustomerAccountActionDto } from './dto/customer-account-action.dto';
 import { CustomerAccountService } from './customer-account.service';
 import { CustomerTermsService } from './customer-terms.service';
+import { RefreshSessionDto } from './dto/refresh-session.dto';
 
 const CUSTOMER_ACCOUNT_PERMISSION = {
   requireCustomerRole: true,
@@ -86,6 +87,20 @@ export class AuthController {
   @Post('admin/login')
   loginAdmin(@Body() body: LoginDto) {
     return this.authService.loginAdmin(body);
+  }
+
+  @Post('refresh')
+  refresh(@Body() body: RefreshSessionDto) {
+    return this.authService.refreshSession(body.refreshToken);
+  }
+
+  @Post('logout')
+  @UseGuards(AuthGuard)
+  logout(@Req() request: AuthedRequest) {
+    return this.authService.logout(
+      request.authUser!.accessToken,
+      request.authUser!.id,
+    );
   }
 
   @Get('me')

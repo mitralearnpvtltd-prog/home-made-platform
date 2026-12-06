@@ -6,6 +6,7 @@ import { LandingPage } from "./LandingPage";
 import {
   AUTH_PATHS,
   currentPath,
+  navigate,
   parseKitchenPath,
   PATHS,
   rewriteLegacyKitchenPath,
@@ -14,6 +15,15 @@ import { DeliveryOrdersPage } from "./DeliveryOrdersPage";
 import { DeliveryTrackingPage } from "./DeliveryTrackingPage";
 import { BecomeCookPage, BecomeDeliveryPartnerPage } from "./PartnerApplyPages";
 import { PlaceholderPage } from "./PlaceholderPage";
+import { getMyProfile } from "./lib/api";
+import {
+  AUTH_SESSION_EXPIRED_EVENT,
+  clearAuthSession,
+  getAccessToken,
+  getRefreshToken,
+  hasAuthSession,
+  MOBILE_APP_START_EVENT,
+} from "./lib/authSession";
 
 export function App() {
   const [path, setPath] = useState(currentPath);
@@ -25,6 +35,69 @@ export function App() {
     // Child effects can navigate before this listener exists; resync once mounted.
     setPath(currentPath());
     return () => window.removeEventListener("popstate", onPop);
+  }, []);
+
+  useEffect(() => {
+    let startupStarted = false;
+    const mobileWindow = window as Window & {
+      __AAHAA_MOBILE_STARTUP_HANDLER_READY?: boolean;
+      __AAHAA_MOBILE_STARTUP_REQUESTED?: boolean;
+      __AAHAA_MOBILE_STARTUP_COMPLETE?: boolean;
+    };
+    mobileWindow.__AAHAA_MOBILE_STARTUP_HANDLER_READY = true;
+
+    const markStartupComplete = () => {
+      mobileWindow.__AAHAA_MOBILE_STARTUP_COMPLETE = true;
+    };
+
+    const restoreMobileSession = () => {
+      if (startupStarted) return;
+      startupStarted = true;
+
+      void (async () => {
+        try {
+          if (!getAccessToken() || !getRefreshToken()) {
+            clearAuthSession();
+            navigate(PATHS.login, { replace: true });
+            return;
+          }
+
+          try {
+            await getMyProfile();
+          } catch (error) {
+            if (!hasAuthSession()) {
+              clearAuthSession();
+              navigate(PATHS.login, { replace: true });
+              return;
+            }
+            console.error(
+              "Could not verify the saved Aahaa session during mobile startup.",
+              error,
+            );
+          }
+
+          navigate(PATHS.cooks, { replace: true });
+        } finally {
+          markStartupComplete();
+        }
+      })();
+    };
+
+    const onExpiredSession = () => {
+      navigate(PATHS.login, { replace: true });
+      markStartupComplete();
+    };
+
+    window.addEventListener(MOBILE_APP_START_EVENT, restoreMobileSession);
+    window.addEventListener(AUTH_SESSION_EXPIRED_EVENT, onExpiredSession);
+    if (mobileWindow.__AAHAA_MOBILE_STARTUP_REQUESTED) {
+      restoreMobileSession();
+    }
+
+    return () => {
+      window.removeEventListener(MOBILE_APP_START_EVENT, restoreMobileSession);
+      window.removeEventListener(AUTH_SESSION_EXPIRED_EVENT, onExpiredSession);
+    };
   }, []);
 
   const kitchenRoute = parseKitchenPath(path);

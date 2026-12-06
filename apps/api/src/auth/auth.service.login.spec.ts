@@ -173,6 +173,12 @@ function createLoginMocks(options: LoginOptions = {}) {
     serviceRoleKey: 'service-role-key',
     isConfigured: true,
   };
+  const authSessions = {
+    createSession: jest.fn().mockResolvedValue(undefined),
+    assertActiveSession: jest.fn().mockResolvedValue(undefined),
+    refreshSession: jest.fn(),
+    revokeSession: jest.fn().mockResolvedValue(undefined),
+  };
   const service = new AuthService(
     config as never,
     anon as never,
@@ -193,10 +199,12 @@ function createLoginMocks(options: LoginOptions = {}) {
       validateConsent: jest.fn(() => 'customer_terms_v1'),
       recordAcceptance: jest.fn().mockResolvedValue(undefined),
     } as never,
+    authSessions as never,
   );
 
   return {
     service,
+    authSessions,
     anon,
     admin,
     otpService,
@@ -229,9 +237,9 @@ describe('AuthService.login', () => {
     }
   });
 
-  it('accepts the exact demo phone and OTP when enabled in production', async () => {
+  it('accepts the exact demo phone and OTP when enabled outside production', async () => {
     process.env.DEMO_OTP_ENABLED = 'true';
-    process.env.NODE_ENV = 'production';
+    process.env.NODE_ENV = 'development';
     const mock = createLoginMocks({ profilePhone: '+917019297965' });
 
     await expect(
@@ -240,6 +248,10 @@ describe('AuthService.login', () => {
 
     expect(mock.otpService.consumeOtp).not.toHaveBeenCalled();
     expect(mock.signInWithPassword).toHaveBeenCalledTimes(1);
+    expect(mock.authSessions.createSession).toHaveBeenCalledWith(
+      mock.profile.id,
+      expect.any(Object),
+    );
   });
 
   it('uses AquaSMS verification when the demo phone submits an incorrect OTP', async () => {
@@ -295,9 +307,59 @@ describe('AuthService.login', () => {
     expect(production.otpService.consumeOtp).toHaveBeenCalledTimes(1);
   });
 
-  it('returns a masked demo destination without sending an AquaSMS OTP in production', async () => {
+  it('accepts the exact demo phone and OTP in production when demo mode is enabled', async () => {
     process.env.DEMO_OTP_ENABLED = 'true';
     process.env.NODE_ENV = 'production';
+    const mock = createLoginMocks({ profilePhone: '+917019297965' });
+
+    await expect(
+      mock.service.login({ phone: '7019297965', otp: '1234' }),
+    ).resolves.toMatchObject({ profile: { id: mock.profile.id } });
+
+    expect(mock.otpService.consumeOtp).not.toHaveBeenCalled();
+    expect(mock.signInWithPassword).toHaveBeenCalledTimes(1);
+    expect(mock.authSessions.createSession).toHaveBeenCalledWith(
+      mock.profile.id,
+      {
+        accessToken: mock.session.access_token,
+        refreshToken: mock.session.refresh_token,
+        expiresIn: mock.session.expires_in,
+        expiresAt: mock.session.expires_at,
+        tokenType: mock.session.token_type,
+      },
+    );
+  });
+
+  it('uses the rate-limited demo OTP flow for the demo phone in production when enabled', async () => {
+    process.env.DEMO_OTP_ENABLED = 'true';
+    process.env.NODE_ENV = 'production';
+    const mock = createLoginMocks({ profilePhone: '+917019297965' });
+
+    await expect(
+      mock.service.sendOtp(
+        { phone: '7019297965', purpose: 'login' },
+        '127.0.0.1',
+      ),
+    ).resolves.toMatchObject({
+      ok: true,
+      maskedPhone: '+91 ******7965',
+    });
+
+    expect(mock.otpService.enforceRequestRateLimits).toHaveBeenCalledWith(
+      '7019297965',
+      '127.0.0.1',
+    );
+    expect(mock.otpService.noteRequestRateLimits).toHaveBeenCalledWith(
+      '7019297965',
+      '127.0.0.1',
+    );
+    expect(mock.otpService.assertResendAllowed).not.toHaveBeenCalled();
+    expect(mock.otpService.issueAndSendOtp).not.toHaveBeenCalled();
+  });
+
+  it('returns a masked demo destination without sending an AquaSMS OTP outside production', async () => {
+    process.env.DEMO_OTP_ENABLED = 'true';
+    process.env.NODE_ENV = 'development';
     const mock = createLoginMocks();
 
     await expect(
@@ -414,6 +476,10 @@ describe('AuthService.login', () => {
       expiresAt: mock.session.expires_at,
       tokenType: mock.session.token_type,
     });
+    expect(mock.authSessions.createSession).toHaveBeenCalledWith(
+      mock.profile.id,
+      result.session,
+    );
     expect(mock.updateUser).not.toHaveBeenCalled();
     expect(mock.updateUserById).not.toHaveBeenCalled();
     expect(mock.auditService.record).not.toHaveBeenCalled();
@@ -578,6 +644,10 @@ describe('AuthService.login', () => {
     await expect(admin.service.loginAdmin(credentials)).resolves.toMatchObject({
       profile: { id: admin.profile.id },
     });
+    expect(admin.authSessions.createSession).toHaveBeenCalledWith(
+      admin.profile.id,
+      expect.any(Object),
+    );
     expect(admin.otpService.consumeOtp).toHaveBeenCalledWith({
       phone: credentials.phone,
       purpose: 'admin_login',

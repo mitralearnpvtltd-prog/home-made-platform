@@ -397,7 +397,7 @@ export function AuthOverlay({
                       termsAccepted: true,
                       termsVersion,
                     });
-                    persistAuth(result);
+                    await persistAuth(result);
                     sessionStorage.removeItem("aahaa.register.name");
                     sessionStorage.removeItem("aahaa.register.email");
                     navigate(PATHS.registerSuccess);
@@ -408,7 +408,7 @@ export function AuthOverlay({
                     phone: phone.replace(/\D/g, "").slice(0, 10),
                     otp: code,
                   });
-                  persistAuth(result);
+                  await persistAuth(result);
                   navigateAfterCustomerLogin();
                 } catch (error) {
                   const message =

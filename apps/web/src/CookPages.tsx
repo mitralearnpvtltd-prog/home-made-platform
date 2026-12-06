@@ -70,6 +70,7 @@ import {
   listNotifications,
   listKitchens,
   listOrders,
+  logoutAccount,
   markAllNotificationsRead,
   markNotificationRead,
   removeCartItem,
@@ -113,7 +114,13 @@ import {
   SUPPORT_CHAT_QUESTIONS,
   UNSUPPORTED_SUPPORT_CHAT_ANSWER,
 } from "./supportChatContent";
-import { clearAuthSession, hasAuthSession, readCachedProfile, cacheProfile } from "./lib/authSession";
+import {
+  clearAuthSession,
+  clearAuthSessionAndWait,
+  hasAuthSession,
+  readCachedProfile,
+  cacheProfile,
+} from "./lib/authSession";
 import { cartToBagLines } from "./lib/cartMapping";
 import {
   customerMealCartPayload,
@@ -6796,7 +6803,14 @@ function AccountSidebar({
 }
 
 async function clearCustomerSessionOnLogout(): Promise<void> {
-  clearAuthSession();
+  try {
+    await logoutAccount();
+  } catch (error) {
+    if (!(error instanceof ApiError && error.status === 401 && !hasAuthSession())) {
+      throw error;
+    }
+  }
+  await clearAuthSessionAndWait();
 }
 
 function useAuthenticatedProfile() {
@@ -9545,7 +9559,15 @@ function MobileLogoutDoorArt() {
   );
 }
 
-function MobileLogoutConfirm() {
+function MobileLogoutConfirm({
+  onLogout,
+  error,
+  busy,
+}: {
+  onLogout: () => void;
+  error: string;
+  busy: boolean;
+}) {
   return (
     <section className="ck-mobile-logout">
       <header className="ck-mobile-logout-header">
@@ -9560,16 +9582,14 @@ function MobileLogoutConfirm() {
         <MobileLogoutDoorArt />
         <h1>Log out?</h1>
         <p>You will be signed out from your account and need to log in again to access your orders, addresses and more.</p>
+        {error ? <p role="alert">{error}</p> : null}
         <button
           className="ck-mobile-logout-confirm"
           type="button"
-          onClick={() => {
-            void clearCustomerSessionOnLogout().finally(() =>
-              navigate(PATHS.home),
-            );
-          }}
+          disabled={busy}
+          onClick={onLogout}
         >
-          Log out
+          {busy ? "Logging out…" : "Log out"}
         </button>
         <button className="ck-mobile-logout-cancel" type="button" onClick={() => navigate(PATHS.profile)}>
           Cancel
@@ -9585,6 +9605,25 @@ function LogoutPage() {
   const [addingPhone, setAddingPhone] = useState(false);
   const [newPhone, setNewPhone] = useState("");
   const [phoneError, setPhoneError] = useState("");
+  const [logoutError, setLogoutError] = useState("");
+  const [logoutBusy, setLogoutBusy] = useState(false);
+
+  async function logout() {
+    setLogoutBusy(true);
+    setLogoutError("");
+    try {
+      await clearCustomerSessionOnLogout();
+      navigate(PATHS.home);
+    } catch (error) {
+      setLogoutError(
+        error instanceof Error
+          ? error.message
+          : "Unable to log out. Please try again.",
+      );
+    } finally {
+      setLogoutBusy(false);
+    }
+  }
 
   useEffect(() => {
     if (!profile?.phone) {
@@ -9610,7 +9649,11 @@ function LogoutPage() {
 
   return (
     <main className="ck-main ck-profile-main">
-      <MobileLogoutConfirm />
+      <MobileLogoutConfirm
+        onLogout={() => void logout()}
+        error={logoutError}
+        busy={logoutBusy}
+      />
       <AccountSidebar active="logout" />
       <section className="ck-profile-content ck-account-content ck-logout-content">
         <header className="ck-profile-heading">
@@ -9674,15 +9717,13 @@ function LogoutPage() {
         <section className="ck-logout-action-card">
           <span className="ck-settings-icon"><LogoutIcon /></span>
           <span><strong>Log out</strong><small>You will be signed out from this device. Your account and saved data<br className="ck-about-desktop-break" /> will remain safe.</small></span>
+          {logoutError ? <small role="alert">{logoutError}</small> : null}
           <button
             type="button"
-            onClick={() => {
-              void clearCustomerSessionOnLogout().finally(() =>
-                navigate(PATHS.home),
-              );
-            }}
+            disabled={logoutBusy}
+            onClick={() => void logout()}
           >
-            Log out
+            {logoutBusy ? "Logging out…" : "Log out"}
           </button>
         </section>
       </section>

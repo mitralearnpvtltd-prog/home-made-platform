@@ -3,6 +3,32 @@ const REFRESH_TOKEN_KEY = "aahaa.auth.refreshToken";
 const PROFILE_CACHE_KEY = "aahaa.auth.profileCache";
 const RETURN_PATH_KEY = "aahaa.auth.returnPath";
 
+export const MOBILE_APP_START_EVENT = "aahaa:mobile-startup";
+export const AUTH_SESSION_EXPIRED_EVENT = "aahaa:auth-session-expired";
+
+type StoredSessionTokens = Pick<AuthSession, "accessToken" | "refreshToken">;
+type MobileWindow = Window & {
+  __AAHAA_MOBILE_SECURE_STORAGE_ENABLED?: boolean;
+  __AAHAA_SECURE_STORAGE_NONCE?: string;
+  __AAHAA_SECURE_SESSION?: StoredSessionTokens | null;
+  AahaaSecureStorage?: { postMessage: (message: string) => void };
+  __AAHAA_PERSIST_SECURE_SESSION?: (
+    tokens: StoredSessionTokens,
+  ) => Promise<void>;
+  __AAHAA_CLEAR_SECURE_SESSION?: () => Promise<void>;
+};
+
+function isMobileAppContext(): boolean {
+  if (typeof window === "undefined") return false;
+  const mobileWindow = window as MobileWindow;
+  return Boolean(
+    mobileWindow.AahaaSecureStorage &&
+      (mobileWindow.__AAHAA_MOBILE_SECURE_STORAGE_ENABLED ||
+        new URLSearchParams(window.location.search).get("aahaa_mobile") ===
+          "1"),
+  );
+}
+
 export type AuthProfile = {
   id: string;
   fullName: string | null;
@@ -25,6 +51,9 @@ export type AuthResponse = {
 };
 
 export function getAccessToken(): string | null {
+  if (isMobileAppContext()) {
+    return (window as MobileWindow).__AAHAA_SECURE_SESSION?.accessToken ?? null;
+  }
   try {
     return localStorage.getItem(ACCESS_TOKEN_KEY);
   } catch {
@@ -33,6 +62,9 @@ export function getAccessToken(): string | null {
 }
 
 export function getRefreshToken(): string | null {
+  if (isMobileAppContext()) {
+    return (window as MobileWindow).__AAHAA_SECURE_SESSION?.refreshToken ?? null;
+  }
   try {
     return localStorage.getItem(REFRESH_TOKEN_KEY);
   } catch {
@@ -40,7 +72,27 @@ export function getRefreshToken(): string | null {
   }
 }
 
-export function setAuthSession(session: AuthSession): void {
+export async function setAuthSession(session: AuthSession): Promise<void> {
+  if (isMobileAppContext()) {
+    const tokens = {
+      accessToken: session.accessToken,
+      refreshToken: session.refreshToken,
+    };
+    const mobileWindow = window as MobileWindow;
+    const nonce = mobileWindow.__AAHAA_SECURE_STORAGE_NONCE;
+    if (!nonce || !mobileWindow.AahaaSecureStorage) {
+      throw new Error("Secure login storage is not ready on this device.");
+    }
+    mobileWindow.__AAHAA_SECURE_SESSION = tokens;
+    if (mobileWindow.__AAHAA_PERSIST_SECURE_SESSION) {
+      await mobileWindow.__AAHAA_PERSIST_SECURE_SESSION(tokens);
+    } else {
+      mobileWindow.AahaaSecureStorage.postMessage(
+        JSON.stringify({ nonce, action: "write", ...tokens }),
+      );
+    }
+    return;
+  }
   localStorage.setItem(ACCESS_TOKEN_KEY, session.accessToken);
   localStorage.setItem(REFRESH_TOKEN_KEY, session.refreshToken);
 }
@@ -50,9 +102,51 @@ export function hasAuthSession(): boolean {
 }
 
 export function clearAuthSession(): void {
-  localStorage.removeItem(ACCESS_TOKEN_KEY);
-  localStorage.removeItem(REFRESH_TOKEN_KEY);
+  if (isMobileAppContext()) {
+    const mobileWindow = window as MobileWindow;
+    mobileWindow.__AAHAA_SECURE_SESSION = null;
+    void clearMobileSession(mobileWindow).catch((error: unknown) => {
+      console.error("Could not clear the saved Aahaa login session.", error);
+    });
+  } else {
+    localStorage.removeItem(ACCESS_TOKEN_KEY);
+    localStorage.removeItem(REFRESH_TOKEN_KEY);
+  }
   localStorage.removeItem(PROFILE_CACHE_KEY);
+}
+
+export async function clearAuthSessionAndWait(): Promise<void> {
+  if (isMobileAppContext()) {
+    const mobileWindow = window as MobileWindow;
+    mobileWindow.__AAHAA_SECURE_SESSION = null;
+    await clearMobileSession(mobileWindow);
+  } else {
+    localStorage.removeItem(ACCESS_TOKEN_KEY);
+    localStorage.removeItem(REFRESH_TOKEN_KEY);
+  }
+  localStorage.removeItem(PROFILE_CACHE_KEY);
+}
+
+function clearMobileSession(mobileWindow: MobileWindow): Promise<void> {
+  const nonce = mobileWindow.__AAHAA_SECURE_STORAGE_NONCE;
+  if (!nonce || !mobileWindow.AahaaSecureStorage) {
+    return Promise.reject(
+      new Error("Secure login storage is not ready on this device."),
+    );
+  }
+  if (mobileWindow.__AAHAA_CLEAR_SECURE_SESSION) {
+    return mobileWindow.__AAHAA_CLEAR_SECURE_SESSION();
+  }
+  mobileWindow.AahaaSecureStorage.postMessage(
+    JSON.stringify({ nonce, action: "clear" }),
+  );
+  return Promise.resolve();
+}
+
+export function notifyAuthSessionExpired(): void {
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new Event(AUTH_SESSION_EXPIRED_EVENT));
+  }
 }
 
 export function cacheProfile(profile: AuthProfile): void {
@@ -84,8 +178,8 @@ function cacheProfileAndMergeGuestCart(profile: AuthProfile): AuthProfile {
   return profile;
 }
 
-export function persistAuth(response: AuthResponse): AuthProfile {
-  setAuthSession(response.session);
+export async function persistAuth(response: AuthResponse): Promise<AuthProfile> {
+  await setAuthSession(response.session);
   return cacheProfileAndMergeGuestCart(response.profile);
 }
 

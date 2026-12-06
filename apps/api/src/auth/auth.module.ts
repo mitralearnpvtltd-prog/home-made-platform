@@ -6,6 +6,7 @@ import { AdminOnlyGuard } from './admin-only.guard';
 import { AdminPermissionGuard } from './admin-permission.guard';
 import { AuthController } from './auth.controller';
 import { AuthGuard } from './auth.guard';
+import { AuthSessionService } from './auth-session.service';
 import { CustomerPermissionGuard } from './customer-permission.guard';
 import { OptionalAuthGuard } from './optional-auth.guard';
 import { CustomerOnboardingPermissionService } from './customer-onboarding-permission.service';
@@ -19,6 +20,7 @@ import { OtpService } from './otp.service';
   controllers: [AuthController],
   providers: [
     AuthService,
+    AuthSessionService,
     AuthGuard,
     AdminGuard,
     AdminOnlyGuard,

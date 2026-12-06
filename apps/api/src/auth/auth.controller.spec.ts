@@ -20,6 +20,8 @@ describe('AuthController customer login responses', () => {
     const authService = {
       login: jest.fn().mockResolvedValue({ profile, session }),
       register: jest.fn().mockResolvedValue({ profile, session }),
+      refreshSession: jest.fn().mockResolvedValue(session),
+      logout: jest.fn().mockResolvedValue(undefined),
     };
     const controller = new AuthController(
       authService as never,
@@ -47,5 +49,26 @@ describe('AuthController customer login responses', () => {
 
     await expect(controller.register(body)).resolves.toEqual({ profile, session });
     expect(authService.register).toHaveBeenCalledWith(body);
+  });
+
+  it('refreshes an existing session without requesting OTP', async () => {
+    const { controller, authService } = createController();
+    const body = { refreshToken: 'rotating-refresh-token' };
+
+    await expect(controller.refresh(body)).resolves.toEqual(session);
+    expect(authService.refreshSession).toHaveBeenCalledWith(body.refreshToken);
+  });
+
+  it('revokes the authenticated session on logout', async () => {
+    const { controller, authService } = createController();
+    const request = {
+      authUser: { id: 'customer-id', accessToken: 'access-value' },
+    } as never;
+
+    await expect(controller.logout(request)).resolves.toBeUndefined();
+    expect(authService.logout).toHaveBeenCalledWith(
+      'access-value',
+      'customer-id',
+    );
   });
 });

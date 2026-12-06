@@ -1,4 +1,11 @@
-import { getAccessToken } from "./authSession";
+import {
+  clearAuthSession,
+  getAccessToken,
+  getRefreshToken,
+  notifyAuthSessionExpired,
+  setAuthSession,
+  type AuthSession,
+} from "./authSession";
 
 export type HealthResponse = {
   status: string;
@@ -30,6 +37,8 @@ export class ApiError extends Error {
     this.details = details;
   }
 }
+
+let refreshInFlight: Promise<string | null> | null = null;
 
 function getApiBaseUrl(): string {
   const baseUrl = import.meta.env.VITE_API_BASE_URL?.trim();
@@ -102,21 +111,24 @@ export async function apiRequest<T>(
     onResponse,
   } = options;
   const requestHeaders = new Headers(headers);
+  const hasExplicitAuthorization = requestHeaders.has("Authorization");
 
   if (body !== undefined && !requestHeaders.has("Content-Type")) {
     requestHeaders.set("Content-Type", "application/json");
   }
 
-  if (auth && !requestHeaders.has("Authorization")) {
-    const token = getAccessToken();
-    if (token) requestHeaders.set("Authorization", `Bearer ${token}`);
-  }
-
   const sendRequest = async (): Promise<Response> => {
     try {
+      const requestHeadersWithToken = new Headers(requestHeaders);
+      if (auth && !hasExplicitAuthorization) {
+        const token = getAccessToken();
+        if (token) {
+          requestHeadersWithToken.set("Authorization", `Bearer ${token}`);
+        }
+      }
       return await fetch(buildUrl(path), {
         method,
-        headers: new Headers(requestHeaders),
+        headers: requestHeadersWithToken,
         body: body === undefined ? undefined : JSON.stringify(body),
         signal,
       });
@@ -127,7 +139,18 @@ export async function apiRequest<T>(
     }
   };
 
-  const response = await sendRequest();
+  let response = await sendRequest();
+
+  if (response.status === 401 && auth && !hasExplicitAuthorization) {
+    const refreshedToken = await refreshAuthSession();
+    if (refreshedToken) {
+      response = await sendRequest();
+      if (response.status === 401) {
+        clearAuthSession();
+        notifyAuthSessionExpired();
+      }
+    }
+  }
 
   onResponse?.(response);
 
@@ -149,6 +172,40 @@ export async function apiRequest<T>(
   }
 
   return (await response.json()) as T;
+}
+
+function refreshAuthSession(): Promise<string | null> {
+  if (refreshInFlight) return refreshInFlight;
+
+  const refreshToken = getRefreshToken();
+  if (!refreshToken) {
+    clearAuthSession();
+    notifyAuthSessionExpired();
+    return Promise.resolve(null);
+  }
+
+  refreshInFlight = apiRequest<AuthSession>("/auth/refresh", {
+    method: "POST",
+    body: { refreshToken },
+  })
+    .then(async (session) => {
+      if (getRefreshToken() !== refreshToken) return null;
+      await setAuthSession(session);
+      return session.accessToken;
+    })
+    .catch((error: unknown) => {
+      if (error instanceof ApiError && (error.status === 400 || error.status === 401)) {
+        clearAuthSession();
+        notifyAuthSessionExpired();
+        return null;
+      }
+      throw error;
+    })
+    .finally(() => {
+      refreshInFlight = null;
+    });
+
+  return refreshInFlight;
 }
 
 export function getHealth(signal?: AbortSignal): Promise<HealthResponse> {
@@ -361,6 +418,13 @@ export function loginAdminAccount(body: {
   return apiRequest<AdminAuthResponse>("/auth/admin/login", {
     method: "POST",
     body,
+  });
+}
+
+export function logoutAccount(): Promise<void> {
+  return apiRequest<void>("/auth/logout", {
+    method: "POST",
+    auth: true,
   });
 }
 

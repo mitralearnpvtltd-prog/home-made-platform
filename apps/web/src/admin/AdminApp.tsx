@@ -1,7 +1,13 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { ApiError, getAdminSession, type AdminSession } from "../lib/api";
+import {
+  ApiError,
+  getAdminSession,
+  logoutAccount,
+  type AdminSession,
+} from "../lib/api";
 import {
   clearAuthSession,
+  clearAuthSessionAndWait,
   getAccessToken,
 } from "../lib/authSession";
 import { navigate, PATHS } from "../navigation";
@@ -57,6 +63,31 @@ function AdminGate({
   const [error, setError] = useState<string | null>(null);
   const [needsLogin, setNeedsLogin] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [logoutError, setLogoutError] = useState("");
+  const [loggingOut, setLoggingOut] = useState(false);
+
+  async function signInWithAnotherAccount() {
+    setLogoutError("");
+    setLoggingOut(true);
+    try {
+      await logoutAccount();
+      await clearAuthSessionAndWait();
+      navigate(PATHS.adminLogin);
+    } catch (logoutFailure) {
+      if (!getAccessToken()) {
+        clearAuthSession();
+        navigate(PATHS.adminLogin);
+      } else {
+        setLogoutError(
+          logoutFailure instanceof Error
+            ? logoutFailure.message
+            : "Unable to log out. Please try again.",
+        );
+      }
+    } finally {
+      setLoggingOut(false);
+    }
+  }
 
   // Verify once when the admin console mounts (entry or browser refresh).
   // Do not re-run on sidebar/child-route changes — AdminGate stays mounted
@@ -135,6 +166,7 @@ function AdminGate({
           <div className="ad-locked">
             <h2>Admin access required</h2>
             <p>{error ?? "You cannot open the Aahaa admin dashboard with this account."}</p>
+            {logoutError ? <p role="alert">{logoutError}</p> : null}
             <div className="ad-actions">
               {needsLogin ? (
                 <button
@@ -156,12 +188,10 @@ function AdminGate({
                 <button
                   type="button"
                   className="ad-btn ad-btn--ghost"
-                  onClick={() => {
-                    clearAuthSession();
-                    navigate(PATHS.adminLogin);
-                  }}
+                  disabled={loggingOut}
+                  onClick={() => void signInWithAnotherAccount()}
                 >
-                  Sign in with another account
+                  {loggingOut ? "Signing out…" : "Sign in with another account"}
                 </button>
               ) : null}
             </div>

@@ -1,5 +1,5 @@
 import {
-  clearAuthSession,
+  clearAuthSessionAndWait,
   getAccessToken,
   getRefreshToken,
   hasAuthSession,
@@ -34,10 +34,14 @@ describe("customer token session storage", () => {
     installStorage();
   });
 
-  it("persists the returned customer access and refresh tokens", () => {
+  afterEach(() => {
+    delete (globalThis as typeof globalThis & { window?: Window }).window;
+  });
+
+  it("persists the returned customer access and refresh tokens", async () => {
     const values = installStorage();
 
-    persistAuth({
+    await persistAuth({
       profile: {
         id: "customer-id",
         fullName: "Customer",
@@ -61,9 +65,9 @@ describe("customer token session storage", () => {
     expect(values.get("aahaa.auth.refreshToken")).toBe("customer-refresh");
   });
 
-  it("clears stored customer tokens on sign-out", () => {
+  it("clears stored customer tokens on sign-out", async () => {
     const values = installStorage();
-    setAuthSession({
+    await setAuthSession({
       accessToken: "customer-access",
       refreshToken: "customer-refresh",
       expiresIn: 3600,
@@ -71,10 +75,96 @@ describe("customer token session storage", () => {
       tokenType: "bearer",
     });
 
-    clearAuthSession();
+    await clearAuthSessionAndWait();
 
     expect(hasAuthSession()).toBe(false);
     expect(values.has("aahaa.auth.accessToken")).toBe(false);
     expect(values.has("aahaa.auth.refreshToken")).toBe(false);
+  });
+
+  it("awaits the native secure bridge instead of using localStorage in Android", async () => {
+    const values = installStorage();
+    let finishSecureWrite: (() => void) | undefined;
+    const persistSecureSession = jest.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          finishSecureWrite = resolve;
+        }),
+    );
+    const clearSecureSession = jest.fn().mockResolvedValue(undefined);
+    Object.defineProperty(globalThis, "window", {
+      configurable: true,
+      value: {
+        location: { search: "?aahaa_mobile=1" },
+        __AAHAA_SECURE_STORAGE_NONCE: "bridge-nonce",
+        AahaaSecureStorage: { postMessage: jest.fn() },
+        __AAHAA_PERSIST_SECURE_SESSION: persistSecureSession,
+        __AAHAA_CLEAR_SECURE_SESSION: clearSecureSession,
+      },
+    });
+
+    let persisted = false;
+    const storing = setAuthSession({
+      accessToken: "mobile-access",
+      refreshToken: "mobile-refresh",
+      expiresIn: 3600,
+      expiresAt: null,
+      tokenType: "bearer",
+    }).then(() => {
+      persisted = true;
+    });
+
+    expect(getAccessToken()).toBe("mobile-access");
+    expect(getRefreshToken()).toBe("mobile-refresh");
+    expect(values.has("aahaa.auth.accessToken")).toBe(false);
+    expect(values.has("aahaa.auth.refreshToken")).toBe(false);
+    expect(persisted).toBe(false);
+    expect(persistSecureSession).toHaveBeenCalledWith({
+      accessToken: "mobile-access",
+      refreshToken: "mobile-refresh",
+    });
+    finishSecureWrite?.();
+    await storing;
+    expect(persisted).toBe(true);
+
+    await clearAuthSessionAndWait();
+    expect(getAccessToken()).toBeNull();
+    expect(clearSecureSession).toHaveBeenCalledTimes(1);
+  });
+
+  it("remains compatible with Android builds that expose only postMessage", async () => {
+    const values = installStorage();
+    const postMessage = jest.fn();
+    Object.defineProperty(globalThis, "window", {
+      configurable: true,
+      value: {
+        location: { search: "?aahaa_mobile=1" },
+        __AAHAA_SECURE_STORAGE_NONCE: "older-bridge",
+        AahaaSecureStorage: { postMessage },
+      },
+    });
+
+    await setAuthSession({
+      accessToken: "legacy-mobile-access",
+      refreshToken: "legacy-mobile-refresh",
+      expiresIn: 3600,
+      expiresAt: null,
+      tokenType: "bearer",
+    });
+    await clearAuthSessionAndWait();
+
+    expect(values.has("aahaa.auth.accessToken")).toBe(false);
+    expect(postMessage.mock.calls.map(([message]) => JSON.parse(message))).toEqual([
+      {
+        nonce: "older-bridge",
+        action: "write",
+        accessToken: "legacy-mobile-access",
+        refreshToken: "legacy-mobile-refresh",
+      },
+      {
+        nonce: "older-bridge",
+        action: "clear",
+      },
+    ]);
   });
 });
