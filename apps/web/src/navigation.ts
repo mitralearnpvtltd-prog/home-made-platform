@@ -26,6 +26,8 @@ export const PATHS = {
   registerOtp: "/register/otp",
   registerSuccess: "/register/success",
   cooks: "/cooks",
+  snacks: "/snacks",
+  grocery: "/grocery",
   cart: "/cart",
   profile: "/profile",
   accountDetails: "/profile/account-details",

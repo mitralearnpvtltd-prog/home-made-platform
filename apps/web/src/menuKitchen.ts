@@ -1,3 +1,5 @@
+import { groceryImages } from "./assets/grocery";
+import { GROCERY_KITCHEN_ID, GROCERY_PRODUCT_CONFIG } from "./groceryData";
 import { KITCHEN_IDS, isCatalogueKitchenId } from "./kitchenMenus";
 import type { KitchenListItem } from "./lib/api";
 
@@ -98,7 +100,23 @@ export const MENU_KITCHEN_FALLBACKS: Record<string, MenuKitchen> = {
 /** @deprecated Prefer MENU_KITCHEN_FALLBACKS[KITCHEN_IDS.swathi] */
 export const SWATHI_MENU_KITCHEN = MENU_KITCHEN_FALLBACKS[KITCHEN_IDS.swathi];
 
+export const GROCERY_MENU_KITCHEN: MenuKitchen = {
+  id: GROCERY_KITCHEN_ID,
+  name: "Aahaa Grocery",
+  blurb: "Everyday grocery staples for your journey",
+  offerLabel: "Grocery essentials",
+  photoUrl: groceryImages.rice,
+  fromPrice: Math.min(...GROCERY_PRODUCT_CONFIG.map((item) => item.priceInr)),
+  hasMenu: true,
+  isVerified: true,
+  isVegetarian: true,
+  rating: null,
+  adminRating: null,
+  reviewCount: 0,
+};
+
 export function getMenuKitchenFallback(kitchenId: string): MenuKitchen | null {
+  if (kitchenId === GROCERY_KITCHEN_ID) return GROCERY_MENU_KITCHEN;
   return MENU_KITCHEN_FALLBACKS[kitchenId] ?? null;
 }
 

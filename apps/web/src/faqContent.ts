@@ -97,35 +97,40 @@ export const FAQ_CONTENT: readonly FaqEntry[] = [
     id: "bus-delayed",
     category: "pickup",
     question: "What if my bus is delayed?",
-    answer: null,
+    answer:
+      "Keep your order tracking open. Your delivery partner waits at the pickup point for a short window — contact support if you need more help.",
     surfaceOrder: { landing: 1 },
   },
   {
     id: "find-delivery-partner",
     category: "orders",
     question: "How do I find my delivery partner?",
-    answer: null,
+    answer:
+      "Open Track Journey or your order details for pickup instructions. Your delivery partner will meet you at the selected bus-stand pickup point.",
     surfaceOrder: { landing: 2 },
   },
   {
     id: "change-pickup-point",
     category: "pickup",
     question: "Can I change my pickup point?",
-    answer: null,
+    answer:
+      "Pickup points can’t be changed after you place an order. Contact support as soon as possible if you need help.",
     surfaceOrder: { landing: 3 },
   },
   {
     id: "cancel-order-or-request-refund",
     category: "orders",
     question: "Can I cancel my order or request a refund?",
-    answer: null,
+    answer:
+      "If your order is still being prepared, open its details and contact support for help with cancellation or a refund.",
     surfaceOrder: { landing: 4 },
   },
   {
     id: "track-food-delivery-order",
     category: "orders",
     question: "How can I track my food delivery order?",
-    answer: null,
+    answer:
+      "Open My Orders or Track Journey and select your ongoing order to see its latest status.",
     surfaceOrder: { landing: 5 },
   },
 ];

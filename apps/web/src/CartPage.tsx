@@ -17,6 +17,7 @@ import {
   type JourneyChoice,
   type Meal,
 } from "./cookData";
+import { isGroceryKitchenId } from "./groceryData";
 import {
   CHECKOUT_DELIVERY_FEE_LIST,
   checkoutGstFromSubtotal,
@@ -103,7 +104,15 @@ export function CartPage({
         <button className="cart-back" type="button" aria-label="Go back" onClick={onBack}>
           <ChevronLeftIcon />
         </button>
-        <span className="cart-wordmark">aahaa</span>
+        <span className="cart-wordmark" aria-label="aahaa">
+          a
+          <span className="cart-mark-aa">
+            ahaa
+            <svg className="cart-smile" viewBox="0 0 40 14" fill="none" aria-hidden="true" preserveAspectRatio="none">
+              <path d="M3.2 3.2c6.4 9.2 27.2 9.2 33.6 0" stroke="#fd451a" strokeWidth="3.2" strokeLinecap="round" />
+            </svg>
+          </span>
+        </span>
         <span className="cart-bag-icon" aria-label={`${bag.length} items in cart`}>
           <CartIcon />
           {bag.length > 0 ? <em>{bag.length}</em> : null}
@@ -217,28 +226,30 @@ export function CartPage({
         </section>
 
         <section className="cart-kitchen" aria-label={`Cart items from ${kitchen.name}`}>
-          <div className="cart-kitchen-header">
-            <img className="cart-kitchen-photo" src={kitchenPhoto(kitchen, imgKitchenLakshmi)} alt="" />
-            <div className="cart-kitchen-info">
-              <div className="cart-kitchen-title">
-                <strong>{kitchen.name}</strong>
-                {kitchen.isVegetarian === true ? (
-                  <span className="cart-veg"><LeafIcon /> Vegetarian</span>
+          {isGroceryKitchenId(kitchen.id) ? null : (
+            <div className="cart-kitchen-header">
+              <img className="cart-kitchen-photo" src={kitchenPhoto(kitchen, imgKitchenLakshmi)} alt="" />
+              <div className="cart-kitchen-info">
+                <div className="cart-kitchen-title">
+                  <strong>{kitchen.name}</strong>
+                  {kitchen.isVegetarian === true ? (
+                    <span className="cart-veg"><LeafIcon /> Vegetarian</span>
+                  ) : null}
+                </div>
+                <p>{kitchen.blurb || "Everyday South Indian comfort food"}</p>
+                <small>
+                  <span className="cart-offer-icon"><OfferIcon /></span>{" "}
+                  {kitchen.offerLabel || "Meals & homemade snacks"}
+                </small>
+                {kitchen.rating !== null ? (
+                  <div className="cart-rating">
+                    <span>★</span> {kitchen.rating}
+                    {kitchen.reviewCount >= 120 ? " (120+)" : kitchen.reviewCount ? ` (${kitchen.reviewCount})` : ""}
+                  </div>
                 ) : null}
               </div>
-              <p>{kitchen.blurb || "Everyday South Indian comfort food"}</p>
-              <small>
-                <span className="cart-offer-icon"><OfferIcon /></span>{" "}
-                {kitchen.offerLabel || "Meals & homemade snacks"}
-              </small>
-              {kitchen.rating !== null ? (
-                <div className="cart-rating">
-                  <span>★</span> {kitchen.rating}
-                  {kitchen.reviewCount >= 120 ? " (120+)" : kitchen.reviewCount ? ` (${kitchen.reviewCount})` : ""}
-                </div>
-              ) : null}
             </div>
-          </div>
+          )}
 
           <ul className="cart-items">
             {bag.map(({ meal, qty }, index) => {
@@ -325,12 +336,6 @@ export function CartPage({
             {bag.length === 0 ? <li className="cart-empty">Your cart is empty. Add a meal from {kitchen.name}.</li> : null}
           </ul>
         </section>
-
-        <button className="cart-reviews" type="button">
-          <span className="cart-review-ticket"><TicketIcon /></span>
-          <span>View all reviews</span>
-          <ChevronRightIcon />
-        </button>
 
         <section className="cart-bill" aria-label="Bill details">
           <h2>Bill details</h2>
@@ -564,10 +569,6 @@ function ChevronLeftIcon() {
   return <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m10 3-5 5 5 5" /></svg>;
 }
 
-function ChevronRightIcon() {
-  return <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m6 3 5 5-5 5" /></svg>;
-}
-
 function CartIcon() {
   return <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4h2l2 12h11l2-9H6" /><circle cx="9" cy="20" r="1" /><circle cx="17" cy="20" r="1" /></svg>;
 }
@@ -586,10 +587,6 @@ function TrashIcon() {
 
 function LeafIcon() {
   return <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13.5 2.5C7 2.4 3 5.2 3 9.2c0 2 1.4 3.3 3.3 3.3 4 0 6.8-4 7.2-10Z" /><path d="M3.3 13.5c1.4-2.6 3.7-4.8 7-6.5" /></svg>;
-}
-
-function TicketIcon() {
-  return <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 5h14v3a2 2 0 0 0 0 4v3H3v-3a2 2 0 0 0 0-4z" /><path d="M10 6.5v1m0 2v1m0 2v1" /></svg>;
 }
 
 function PickupPinIcon() {

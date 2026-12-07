@@ -34,7 +34,7 @@ export function getCookOfferLabel(cook: Pick<Cook, "offer" | "offerLabel">): str
   );
 }
 
-export type MealCategory = "meals" | "breakfast" | "snacks";
+export type MealCategory = "meals" | "breakfast" | "snacks" | "grocery";
 
 export type Meal = {
   id: string;

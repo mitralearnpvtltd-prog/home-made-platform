@@ -5055,26 +5055,7 @@
   }
 
   .ck-chips {
-    display: flex;
-    flex-wrap: nowrap;
-    align-items: stretch;
-    gap: 6px;
-    width: 100%;
-    min-width: 0;
-    overflow: hidden;
-    padding-bottom: 0;
-  }
-
-  .ck-chip {
-    flex: 1 1 0;
-    min-width: 0;
-    max-width: none;
-    height: 32px;
-    padding: 0 6px;
-    font-size: 11px;
-    line-height: 1.1;
-    white-space: nowrap;
-    justify-content: center;
+    display: none;
   }
 
   .ck-cook-grid {
@@ -14371,9 +14352,7 @@
     box-shadow: 0 -2px 10px rgb(41 6 0 / 7%);
   }
 
-  .ck-page--profile:not(.ck-page--orders):has(.ck-mobile-account-heading) .ck-account-profile-menu > button.ck-account-menu-orders {
-    display: none;
-  }
+  /* My Orders stays visible in the mobile profile menu (bottom tab is Snacks). */
 
   .ck-page--profile:not(.ck-page--orders):has(.ck-mobile-account-heading) .ck-account-profile-menu > button.ck-mobile-account-payment {
     display: none;

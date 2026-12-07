@@ -145,5 +145,19 @@ vite.config.ts.timestamp-*
 # Astro generated types
 .astro/
 
+# Flutter / Dart build output
+.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+.packages
+**/build/
+apps/mobile/android/local.properties
+apps/mobile/android/key.properties
+apps/mobile/**/*.jks
+apps/mobile/**/*.keystore
+
 # Turbo Repo
 .turbo
+
+# Do not push Flutter mobile app
+apps/mobile/

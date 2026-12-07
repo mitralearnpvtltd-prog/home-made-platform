@@ -124,13 +124,14 @@ import {
 import { cartToBagLines } from "./lib/cartMapping";
 import {
   customerMealCartPayload,
-  countCustomerKitchenMenuItems,
   KitchenMenuStatus,
   loadCustomerKitchenMeal,
   loadCustomerKitchenMeals,
+  loadCustomerKitchenMenuSummary,
   lookupCustomerKitchen,
   MealDietMark,
   type CustomerKitchenMenuCounts,
+  type CustomerKitchenSnack,
   type KitchenMenuLoadState,
 } from "./customerKitchenMenu";
 import {
@@ -167,6 +168,7 @@ import {
 import { MealBagAliveLayers, MealBagThumb } from "./MealBagThumb";
 import {
   getMenuKitchenFallback,
+  GROCERY_MENU_KITCHEN,
   kitchenAllowsMenu,
   kitchenAdminRatingLabel,
   kitchenHasReviews,
@@ -178,6 +180,14 @@ import {
   type MenuKitchen,
 } from "./menuKitchen";
 import {
+  getGroceryProduct,
+  getGroceryProducts,
+  groceryDetailPath,
+  GROCERY_KITCHEN_ID,
+  parseGroceryPath,
+} from "./groceryData";
+import {
+  currentPath,
   kitchenPaths,
   navigate,
   parseKitchenPath,
@@ -188,7 +198,7 @@ import {
 import { CartPage } from "./CartPage";
 import "./styles/cook.css";
 
-type CookFilter = "all" | "meals-snacks" | "snacks";
+type CookFilter = "all" | "snacks" | "grocery";
 type CookSort = "default" | "price-asc" | "price-desc";
 type MenuTab = "all" | MealCategory;
 type JourneyPanel = "from" | "to" | "pickup" | "date" | "time" | null;
@@ -315,6 +325,56 @@ export function CookPages({ path }: { path: string }) {
       const next = found
         ? current.map((line) => (line.meal.id === meal.id ? { ...line, qty: line.qty + 1 } : line))
         : [...current, { meal, qty: 1 }];
+      persistGuestBag(kitchenId, next);
+      return next;
+    });
+  }
+
+  function addGrocery(meal: Meal) {
+    // Grocery is catalogue-only for now — reuse guest/meal-bag persistence under a virtual kitchen.
+    addMealAsGuest(meal, GROCERY_KITCHEN_ID);
+  }
+
+  function setGroceryQty(id: string, qty: number) {
+    const existing = bag.find((line) => line.meal.id === id);
+    if (qty > 0 && existing && qty > existing.qty) {
+      showBagAddedToast(existing.meal);
+    }
+    setBag((current) => {
+      const next =
+        qty <= 0
+          ? current.filter((line) => line.meal.id !== id)
+          : current.map((line) => (line.meal.id === id ? { ...line, qty } : line));
+      persistGuestBag(GROCERY_KITCHEN_ID, next);
+      return next;
+    });
+  }
+
+  function addListingSnack(meal: Meal, kitchenId: string) {
+    const guest = readGuestCart();
+    const sameKitchen = guest?.kitchenId === kitchenId;
+    showBagAddedToast(meal);
+    setBag((current) => {
+      const base = sameKitchen ? current : [];
+      const found = base.find((line) => line.meal.id === meal.id);
+      const next = found
+        ? base.map((line) => (line.meal.id === meal.id ? { ...line, qty: line.qty + 1 } : line))
+        : [...base, { meal, qty: 1 }];
+      persistGuestBag(kitchenId, next);
+      return next;
+    });
+  }
+
+  function setListingSnackQty(id: string, qty: number, kitchenId: string) {
+    const existing = bag.find((line) => line.meal.id === id);
+    if (qty > 0 && existing && qty > existing.qty) {
+      showBagAddedToast(existing.meal);
+    }
+    setBag((current) => {
+      const next =
+        qty <= 0
+          ? current.filter((line) => line.meal.id !== id)
+          : current.map((line) => (line.meal.id === id ? { ...line, qty } : line));
       persistGuestBag(kitchenId, next);
       return next;
     });
@@ -763,6 +823,11 @@ export function CookPages({ path }: { path: string }) {
     navigate(routes.confirmPickup, { replace: true });
   }, [kitchenRoute?.page, navigate, routes.confirmPickup, routes.menu]);
   const editing = path === PATHS.editJourney;
+  const snacksPage = path === PATHS.snacks;
+  const groceryListingPage = path === PATHS.grocery;
+  const groceryRoute = parseGroceryPath(path);
+  const groceryDetailPage = groceryRoute !== null;
+  const cooksHomePage = path === PATHS.cooks || snacksPage || groceryListingPage;
   const kitchenPage = kitchenRoute?.page ?? null;
   const mealDetail = kitchenPage === "dish";
   const mealDetailId = kitchenRoute?.mealId ?? null;
@@ -804,8 +869,21 @@ export function CookPages({ path }: { path: string }) {
     routeKitchenResolved && kitchenGate === "blocked";
 
   useEffect(() => {
-    if (path === PATHS.cooks || menuPage) returnTo.current = path;
-  }, [path, menuPage]);
+    if (cooksHomePage || menuPage) returnTo.current = path;
+  }, [path, cooksHomePage, menuPage]);
+
+  useEffect(() => {
+    if (!(cooksHomePage || groceryDetailPage)) return;
+    const guest = readGuestCart();
+    if (!guest?.kitchenId) return;
+    if (guest.kitchenId === GROCERY_KITCHEN_ID) {
+      restoreGuestBagForKitchen(GROCERY_KITCHEN_ID);
+      return;
+    }
+    if (snacksPage) {
+      restoreGuestBagForKitchen(guest.kitchenId);
+    }
+  }, [cooksHomePage, groceryDetailPage, snacksPage, path]);
 
   useEffect(() => {
     const needsOrder =
@@ -846,7 +924,7 @@ export function CookPages({ path }: { path: string }) {
     activeOrder?.id,
   ]);
 
-  const pageClass = mealDetail
+  const pageClass = mealDetail || groceryDetailPage
     ? "ck-page ck-page--menu ck-page--meal"
     : menuPage
       ? "ck-page ck-page--menu"
@@ -862,7 +940,11 @@ export function CookPages({ path }: { path: string }) {
   if (path === PATHS.cart) {
     const guestCartKitchenId = readGuestCart()?.kitchenId;
     const cartKitchen =
-      (guestCartKitchenId ? getMenuKitchenFallback(guestCartKitchenId) : null)
+      (guestCartKitchenId === GROCERY_KITCHEN_ID
+        ? GROCERY_MENU_KITCHEN
+        : guestCartKitchenId
+          ? getMenuKitchenFallback(guestCartKitchenId)
+          : null)
       ?? activeKitchen;
     return (
       <KitchenFlowContext.Provider value={flowValue}>
@@ -913,13 +995,13 @@ export function CookPages({ path }: { path: string }) {
         />
       ) : null}
       <CookHeader
-        bagCount={onMenu || mealBagPage || reviewOrderPage || confirmPickupPage || paymentMethodPage || paymentReturnPage || paymentStatusPage || invoicePage || orderSummaryPage || trackOrderPage || myOrdersPage ? bagCount : 0}
+        bagCount={onMenu || groceryDetailPage || mealBagPage || reviewOrderPage || confirmPickupPage || paymentMethodPage || paymentReturnPage || paymentStatusPage || invoicePage || orderSummaryPage || trackOrderPage || myOrdersPage || cooksHomePage ? bagCount : 0}
         hideCart={accountPage && !myOrdersPage}
         profilePage={accountPage}
         hideProfileOnMobile={
-          accountPage || trackOrderPage || path === PATHS.cooks || menuPage || mealDetail || confirmPickupPage
+          accountPage || trackOrderPage || cooksHomePage || menuPage || mealDetail || groceryDetailPage || confirmPickupPage
         }
-        showBack={onMenu || mealBagPage || reviewOrderPage || confirmPickupPage || paymentMethodPage || myOrdersPage || accountDetailsPage || profilePage}
+        showBack={onMenu || groceryDetailPage || mealBagPage || reviewOrderPage || confirmPickupPage || paymentMethodPage || myOrdersPage || accountDetailsPage || profilePage}
         desktopBack={accountPage}
         desktopBackTo={profileReturnTo.current}
         onProfileClick={() => {
@@ -928,7 +1010,7 @@ export function CookPages({ path }: { path: string }) {
           }
           navigate(PATHS.profile);
         }}
-        listingCart={path === PATHS.cooks || myOrdersPage}
+        listingCart={cooksHomePage || myOrdersPage}
         backTo={
           invoicePage
             ? PATHS.home
@@ -938,10 +1020,12 @@ export function CookPages({ path }: { path: string }) {
                 ? confirmPickupBackTo.current
                 : reviewOrderPage
               ? routes.mealBag
-              : accountDetailsPage
+              : accountDetailsPage || myOrdersPage
                 ? PATHS.profile
                 : profilePage
                   ? profileReturnTo.current
+                : groceryDetailPage
+                  ? PATHS.grocery
                 : mealDetail || mealBagPage
               ? routes.menu
               : PATHS.cooks
@@ -953,7 +1037,7 @@ export function CookPages({ path }: { path: string }) {
       ) : (
         <>
           {accountPage ? null : <JourneyBar journey={journey} setJourney={setJourney} panel={journeyPanel} setPanel={setJourneyPanel} />}
-          {path === PATHS.cooks ? <KitchenHoursNotice /> : null}
+          {cooksHomePage ? <KitchenHoursNotice /> : null}
           {accountDetailsPage ? (
             <AccountDetailsPage />
           ) : profilePage ? (
@@ -985,6 +1069,15 @@ export function CookPages({ path }: { path: string }) {
             <AboutAahaaPage />
           ) : logoutPage ? (
             <LogoutPage />
+          ) : groceryDetailPage && groceryRoute ? (
+            <GroceryDetail
+              productId={groceryRoute.productId}
+              bag={bag}
+              addMeal={addGrocery}
+              setQty={setGroceryQty}
+              journey={journey}
+              stop={stop}
+            />
           ) : kitchenFlowBlocked ? null : kitchenFlowLoading ? (
             <p className="ck-empty" style={{ padding: "2rem" }}>Loading kitchen…</p>
           ) : mealDetail && mealDetailId ? (
@@ -1179,13 +1272,32 @@ export function CookPages({ path }: { path: string }) {
           ) : trackOrderPage ? (
             <TrackOrderPage order={activeOrder} bag={bag} stop={stop} journey={journey} />
           ) : (
-            <CookListing journey={journey} stop={stop} />
+            <CookListing
+              journey={journey}
+              stop={stop}
+              initialFilter={snacksPage ? "snacks" : groceryListingPage ? "grocery" : "all"}
+              bag={bag}
+              onAddGrocery={addGrocery}
+              onGroceryQty={setGroceryQty}
+              onAddSnack={addListingSnack}
+              onSnackQty={setListingSnackQty}
+            />
           )}
         </>
       )}
       <CookFooter />
-      {path === PATHS.cooks || profilePage || myOrdersPage || trackOrderPage ? (
-        <MobileTabBar active={profilePage ? "profile" : myOrdersPage ? "orders" : trackOrderPage ? "track" : "home"} />
+      {cooksHomePage || profilePage || myOrdersPage || trackOrderPage ? (
+        <MobileTabBar
+          active={
+            profilePage || myOrdersPage || trackOrderPage
+              ? "profile"
+              : snacksPage
+                ? "snacks"
+                : groceryListingPage
+                  ? "grocery"
+                  : "home"
+          }
+        />
       ) : null}
     </div>
     </KitchenFlowContext.Provider>
@@ -1750,13 +1862,44 @@ function mapKitchenToCook(item: KitchenListItem): Cook {
 function CookListing({
   journey,
   stop,
+  initialFilter = "all",
+  bag,
+  onAddGrocery,
+  onGroceryQty,
+  onAddSnack,
+  onSnackQty,
 }: {
   journey: JourneyChoice;
   stop: ReturnType<typeof pickupMeta>;
+  initialFilter?: CookFilter;
+  bag: BagLine[];
+  onAddGrocery: (meal: Meal) => void;
+  onGroceryQty: (id: string, qty: number) => void;
+  onAddSnack: (meal: Meal, kitchenId: string) => void;
+  onSnackQty: (id: string, qty: number, kitchenId: string) => void;
 }) {
   const [query, setQuery] = useState("");
-  const [filter, setFilter] = useState<CookFilter>("all");
+  const [filter, setFilter] = useState<CookFilter>(initialFilter);
   const [sort, setSort] = useState<CookSort>("default");
+
+  useEffect(() => {
+    setFilter(initialFilter);
+  }, [initialFilter]);
+
+  function selectFilter(next: CookFilter) {
+    setFilter(next);
+    if (next === "snacks") {
+      if (currentPath() !== PATHS.snacks) navigate(PATHS.snacks);
+      return;
+    }
+    if (next === "grocery") {
+      if (currentPath() !== PATHS.grocery) navigate(PATHS.grocery);
+      return;
+    }
+    if (currentPath() === PATHS.snacks || currentPath() === PATHS.grocery) {
+      navigate(PATHS.cooks);
+    }
+  }
   const [sortOpen, setSortOpen] = useState(false);
   const [kitchens, setKitchens] = useState<Cook[]>([]);
   const [listStatus, setListStatus] = useState<"loading" | "ready" | "error">("loading");
@@ -1764,6 +1907,7 @@ function CookListing({
   const [menuCounts, setMenuCounts] = useState<CustomerKitchenMenuCounts | null>(null);
   const [menuCountsStatus, setMenuCountsStatus] = useState<"loading" | "ready" | "error">("loading");
   const [menuCountsError, setMenuCountsError] = useState("");
+  const [kitchenSnacks, setKitchenSnacks] = useState<CustomerKitchenSnack[]>([]);
   const sortRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -1788,16 +1932,18 @@ function CookListing({
         setListStatus("ready");
         setListError("");
         setMenuCounts(null);
+        setKitchenSnacks([]);
         setMenuCountsStatus("loading");
         setMenuCountsError("");
-        void countCustomerKitchenMenuItems(
-          rows.map((item) => item.id),
+        void loadCustomerKitchenMenuSummary(
+          rows.map((item) => ({ id: item.id, name: item.name })),
           COOK_PHOTO_FALLBACK,
           controller.signal,
         )
-          .then((counts) => {
+          .then((summary) => {
             if (controller.signal.aborted) return;
-            setMenuCounts(counts);
+            setMenuCounts(summary.counts);
+            setKitchenSnacks(summary.snacks);
             setMenuCountsStatus("ready");
           })
           .catch((error: unknown) => {
@@ -1810,6 +1956,7 @@ function CookListing({
       } catch (error) {
         if (controller.signal.aborted) return;
         setKitchens([]);
+        setKitchenSnacks([]);
         setListError(
           error instanceof ApiError
             ? error.message
@@ -1832,8 +1979,7 @@ function CookListing({
     const needle = query.trim().toLowerCase();
     let list = kitchens.filter((cook) => {
       if (needle && !cook.name.toLowerCase().includes(needle)) return false;
-      if (filter === "snacks") return cook.offer === "snacks";
-      if (filter === "meals-snacks") return cook.offer === "meals-snacks";
+      if (filter === "snacks" || filter === "grocery") return false;
       return true;
     });
     if (sort === "price-asc") {
@@ -1849,8 +1995,50 @@ function CookListing({
     return list;
   }, [filter, kitchens, query, sort]);
 
+  const snacks = useMemo(() => {
+    const needle = query.trim().toLowerCase();
+    let list = kitchenSnacks.filter((item) => {
+      if (!needle) return true;
+      const haystack = `${item.meal.name} ${item.meal.description} ${item.meal.pack ?? ""} ${item.kitchenName}`.toLowerCase();
+      return haystack.includes(needle);
+    });
+    if (sort === "price-asc") {
+      list = [...list].sort((left, right) => left.meal.price - right.meal.price);
+    }
+    if (sort === "price-desc") {
+      list = [...list].sort((left, right) => right.meal.price - left.meal.price);
+    }
+    return list;
+  }, [kitchenSnacks, query, sort]);
+
+  const groceries = useMemo(() => {
+    const needle = query.trim().toLowerCase();
+    let list = getGroceryProducts().filter((meal) => {
+      if (!needle) return true;
+      const haystack = `${meal.name} ${meal.description} ${meal.pack ?? ""}`.toLowerCase();
+      return haystack.includes(needle);
+    });
+    if (sort === "price-asc") {
+      list = [...list].sort((left, right) => left.price - right.price);
+    }
+    if (sort === "price-desc") {
+      list = [...list].sort((left, right) => right.price - left.price);
+    }
+    return list;
+  }, [query, sort]);
+
   const sortLabel = sort === "price-asc" ? "Price: low to high" : sort === "price-desc" ? "Price: high to low" : "Sort by";
-  const availableCount = listStatus === "ready" ? cooks.length : kitchens.length;
+  const showingSnacks = filter === "snacks";
+  const showingGrocery = filter === "grocery";
+  const availableCount = showingSnacks
+    ? menuCountsStatus === "ready"
+      ? snacks.length
+      : menuCounts?.snacks ?? 0
+    : showingGrocery
+      ? groceries.length
+      : listStatus === "ready"
+        ? cooks.length
+        : kitchens.length;
 
   return (
     <main className="ck-main">
@@ -1903,9 +2091,15 @@ function CookListing({
           <p>Discover home kitchens serving your selected pickup stop.</p>
         </div>
         <p className="ck-count">
-          {listStatus === "loading"
-            ? "Loading cooks…"
-            : `${availableCount} cook${availableCount === 1 ? "" : "s"} available`}
+          {showingSnacks
+            ? menuCountsStatus === "loading"
+              ? "Loading snacks…"
+              : `${availableCount} snack${availableCount === 1 ? "" : "s"} available`
+            : showingGrocery
+              ? `${availableCount} grocery item${availableCount === 1 ? "" : "s"} available`
+            : listStatus === "loading"
+              ? "Loading cooks…"
+              : `${availableCount} cook${availableCount === 1 ? "" : "s"} available`}
         </p>
       </div>
 
@@ -1915,14 +2109,14 @@ function CookListing({
           <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search home cooks" />
         </label>
         <div className="ck-chips" role="tablist" aria-label="Cook filters">
-          <Chip pressed={filter === "all"} onClick={() => setFilter("all")}>
+          <Chip pressed={filter === "all"} onClick={() => selectFilter("all")}>
             All cooks
           </Chip>
-          <Chip pressed={filter === "meals-snacks"} onClick={() => setFilter("meals-snacks")}>
-            Meals & snacks
+          <Chip pressed={filter === "snacks"} onClick={() => selectFilter("snacks")}>
+            Snacks
           </Chip>
-          <Chip pressed={filter === "snacks"} onClick={() => setFilter("snacks")}>
-            Snacks only
+          <Chip pressed={filter === "grocery"} onClick={() => selectFilter("grocery")}>
+            Grocery
           </Chip>
         </div>
         <div className="ck-sort" ref={sortRef}>
@@ -1967,7 +2161,49 @@ function CookListing({
         </div>
       </div>
 
-      {listStatus === "loading" ? (
+      {showingSnacks ? (
+        listStatus === "loading" || menuCountsStatus === "loading" ? (
+          <p className="ck-empty">Loading snacks…</p>
+        ) : listStatus === "error" ? (
+          <p className="ck-empty">{listError || "Unable to load home cooks right now."}</p>
+        ) : menuCountsStatus === "error" ? (
+          <p className="ck-empty">{menuCountsError || "Unable to load snacks right now."}</p>
+        ) : snacks.length === 0 ? (
+          <p className="ck-empty">No snacks match this search.</p>
+        ) : (
+          <div className="ck-snack-grid">
+            {snacks.map((item) => (
+              <ListingSnackCard
+                key={`${item.kitchenId}:${item.meal.id}`}
+                kitchenName={item.kitchenName}
+                meal={item.meal}
+                qty={bag.find((line) => line.meal.id === item.meal.id)?.qty ?? 0}
+                onAdd={() => onAddSnack(item.meal, item.kitchenId)}
+                onQty={(qty) => onSnackQty(item.meal.id, qty, item.kitchenId)}
+                onOpenDetail={() => navigate(kitchenPaths(item.kitchenId).dish(item.meal.id))}
+              />
+            ))}
+          </div>
+        )
+      ) : showingGrocery ? (
+        groceries.length === 0 ? (
+          <p className="ck-empty">No grocery items match this search.</p>
+        ) : (
+          <div className="ck-snack-grid">
+            {groceries.map((meal) => (
+              <ListingSnackCard
+                key={meal.id}
+                kitchenName="Aahaa Grocery"
+                meal={meal}
+                qty={bag.find((line) => line.meal.id === meal.id)?.qty ?? 0}
+                onAdd={() => onAddGrocery(meal)}
+                onQty={(qty) => onGroceryQty(meal.id, qty)}
+                onOpenDetail={() => navigate(groceryDetailPath(meal.id))}
+              />
+            ))}
+          </div>
+        )
+      ) : listStatus === "loading" ? (
         <p className="ck-empty">Loading home cooks…</p>
       ) : listStatus === "error" ? (
         <p className="ck-empty">{listError || "Unable to load home cooks right now."}</p>
@@ -2371,7 +2607,6 @@ function KitchenMenu({
   const bagCount = bag.reduce((sum, line) => sum + line.qty, 0);
   const allCount = catalogue.length;
   const mealCount = catalogue.filter((meal) => meal.category === "meals").length;
-  const snackCount = catalogue.filter((meal) => meal.category === "snacks").length;
 
   return (
     <main className="ck-main ck-main--menu">
@@ -2499,12 +2734,6 @@ function KitchenMenu({
               </Chip>
               <Chip className="ck-chip--desk" pressed={tab === "breakfast"} onClick={() => setTab("breakfast")}>
                 Breakfast
-              </Chip>
-              <Chip className="ck-chip--desk" pressed={tab === "snacks"} onClick={() => setTab("snacks")}>
-                Homemade snacks
-              </Chip>
-              <Chip className="ck-chip--m" pressed={tab === "snacks"} onClick={() => setTab("snacks")}>
-                {`Snacks ( ${snackCount} )`}
               </Chip>
             </div>
           </div>
@@ -4536,10 +4765,16 @@ function MobileOrderComplete({
   const { kitchen, routes } = useKitchenFlow();
   const itemCount = order?.itemCount ?? bag.reduce((sum, line) => sum + line.qty, 0);
   const journeyDate = date.split("-").join(" ");
-  const generatedTime = invoiceGeneratedAt.toLocaleTimeString("en-US", {
-    hour: "numeric",
-    minute: "2-digit",
-  });
+  const placedAt = order?.createdAt ? new Date(order.createdAt) : invoiceGeneratedAt;
+  const placedTime = Number.isNaN(placedAt.getTime())
+    ? invoiceGeneratedAt.toLocaleTimeString("en-US", {
+        hour: "numeric",
+        minute: "2-digit",
+      })
+    : placedAt.toLocaleTimeString("en-US", {
+        hour: "numeric",
+        minute: "2-digit",
+      });
   const orderId = order?.id ?? orderIdFromLocationSearch() ?? readActiveOrderId();
   const orderNumber = order?.orderNumber ? `#${order.orderNumber}` : "—";
   const orderKitchen =
@@ -4547,7 +4782,6 @@ function MobileOrderComplete({
   const kitchenName = order?.kitchenName ?? orderKitchen.name;
   const kitchenImage = kitchenPhoto(orderKitchen, paymentKitchen);
   const pickupStop = order?.pickupStopName ?? stop.name;
-  const pickupTime = order?.pickupTime ?? stop.time;
   const lines = order
     ? order.items.map((item) => ({
         key: item.id,
@@ -4599,8 +4833,7 @@ function MobileOrderComplete({
           <small>Order ID: {orderNumber}</small>
           <small>
             {journeyDate}
-            <span className="ck-mobile-complete-pickup-time"> · {pickupTime}</span>
-            <span className="ck-mobile-complete-generated-time"> · {generatedTime}</span>
+            <span> · {placedTime}</span>
           </small>
         </div>
         <div className="ck-mobile-complete-pickup">
@@ -5404,7 +5637,7 @@ function MealBagAddedToast({ meal, onClose }: { meal: Meal; onClose: () => void 
         <div className="ck-bag-added-copy">
           <strong>{meal.name}</strong>
           <em>{mealBagServingLabel(meal)}</em>
-          <p>Freshly prepared for you!</p>
+          {meal.category === "grocery" ? null : <p>Freshly prepared for you!</p>}
         </div>
       </div>
     </div>
@@ -5532,6 +5765,55 @@ function SnackCard({
         <p className="ck-meal-price">{formatRupees(meal.price)}</p>
         <div className="ck-meal-actions">
           <button className="ck-details" type="button" onClick={openDetail}>
+            View details
+          </button>
+          {qty > 0 ? <Stepper name={meal.name} qty={qty} onQty={onQty} /> : <AddButton onClick={onAdd} />}
+        </div>
+      </div>
+    </article>
+  );
+}
+
+function ListingSnackCard({
+  kitchenName,
+  meal,
+  qty,
+  onAdd,
+  onQty,
+  onOpenDetail,
+}: {
+  kitchenName: string;
+  meal: Meal;
+  qty: number;
+  onAdd: () => void;
+  onQty: (qty: number) => void;
+  onOpenDetail: () => void;
+}) {
+  const availabilityLabel = meal.category === "grocery" ? "In stock" : null;
+
+  return (
+    <article className="ck-snack-card">
+      <div className="ck-snack-photo">
+        <img src={meal.photo} alt="" />
+      </div>
+      <div>
+        <div className="ck-snack-top">
+          <h3>{meal.name}</h3>
+          <MealDietMark isVegetarian={meal.isVegetarian} />
+        </div>
+        <p>
+          {meal.pack ? `${meal.pack} · ${kitchenName}` : kitchenName}
+          {availabilityLabel ? ` · ${availabilityLabel}` : ""}
+        </p>
+        {meal.reviews > 0 ? (
+          <p className="ck-meal-meta">
+            <StarIcon />
+            {meal.rating} ({meal.reviews})
+          </p>
+        ) : null}
+        <p className="ck-meal-price">{formatRupees(meal.price)}</p>
+        <div className="ck-meal-actions">
+          <button className="ck-details" type="button" onClick={onOpenDetail}>
             View details
           </button>
           {qty > 0 ? <Stepper name={meal.name} qty={qty} onQty={onQty} /> : <AddButton onClick={onAdd} />}
@@ -5673,21 +5955,39 @@ function mealDetailCopy(meal: Meal) {
   }
 
   const servingPrimary = meal.pack ?? "1 serving";
-  const servingHint = meal.pack ? "Homemade snack pack" : "Perfect for one";
+  const servingHint =
+    meal.category === "grocery"
+      ? "Grocery pack"
+      : meal.pack
+        ? "Homemade snack pack"
+        : "Perfect for one";
   return {
     title: meal.name,
     mobileTitle: meal.name,
     lead: meal.description,
     mobileLead: meal.description,
-    about: meal.pack
-      ? `${meal.description}. Packed as a ${meal.pack.toLowerCase()} — freshly made and ready for your journey.`
-      : `${meal.description}. Freshly made in a home kitchen and packed carefully for pickup on your journey.`,
+    about:
+      meal.category === "grocery"
+        ? `${meal.description} Packed as ${meal.pack ?? "a grocery pack"} and ready for pickup at your stop.`
+        : meal.pack
+          ? `${meal.description}. Packed as a ${meal.pack.toLowerCase()} — freshly made and ready for your journey.`
+          : `${meal.description}. Freshly made in a home kitchen and packed carefully for pickup on your journey.`,
     ingredients: meal.description,
     servingPrimary,
     servingHint,
     portionLabel: meal.pack ?? "1 Serving",
-    includesHeading: meal.category === "snacks" ? "Included in this pack" : "Included in this meal",
-    aboutHeading: meal.category === "snacks" ? "About this snack" : "About this meal",
+    includesHeading:
+      meal.category === "grocery"
+        ? "Pack details"
+        : meal.category === "snacks"
+          ? "Included in this pack"
+          : "Included in this meal",
+    aboutHeading:
+      meal.category === "grocery"
+        ? "About this grocery item"
+        : meal.category === "snacks"
+          ? "About this snack"
+          : "About this meal",
     deskReviews: meal.reviews > 0 ? [
       { name: "Ananya", rating: "5.0", text: "Fresh and flavourful ? perfect for the bus ride." },
       { name: "Ravi", rating: "4.5", text: "Tastes like home. Mild spice and packed well for pickup." },
@@ -5707,6 +6007,152 @@ function mealDetailCopy(meal: Meal) {
     mobileReviewHead: meal.reviews > 0 ? `Reviews ( ${meal.reviews} )` : "Reviews",
     mobileReviewScore: meal.reviews > 0 ? `${meal.rating} ( ${meal.reviews}+ )` : "No reviews yet",
   };
+}
+
+function GroceryDetail({
+  productId,
+  bag,
+  addMeal,
+  setQty,
+  journey,
+  stop,
+}: {
+  productId: string;
+  bag: BagLine[];
+  addMeal: (meal: Meal) => void;
+  setQty: (id: string, qty: number) => void;
+  journey: JourneyChoice;
+  stop: ReturnType<typeof pickupMeta>;
+}) {
+  const meal = getGroceryProduct(productId);
+  const qty = meal ? bag.find((line) => line.meal.id === meal.id)?.qty ?? 0 : 0;
+  const displayQty = qty > 0 ? qty : 1;
+  const copy = meal ? mealDetailCopy(meal) : null;
+
+  useEffect(() => {
+    if (!meal) navigate(PATHS.grocery, { replace: true });
+  }, [meal]);
+
+  if (!meal || !copy) {
+    return <main className="ck-main ck-main--meal"><p className="ck-empty">Grocery item not found.</p></main>;
+  }
+
+  return (
+    <main className="ck-main ck-main--meal">
+      <div className="ck-crumbs ck-crumbs--meal">
+        <button className="ck-back" type="button" onClick={() => navigate(PATHS.grocery)}>
+          ← Back to grocery
+        </button>
+      </div>
+
+      <section className="ck-meal-detail">
+        <div className="ck-meal-gallery">
+          <div className="ck-meal-hero-wrap">
+            <img className="ck-meal-hero" src={meal.photo} alt="" />
+          </div>
+        </div>
+
+        <div className="ck-meal-info">
+          <em className="ck-meal-veg">
+            <LeafIcon />
+            Vegetarian
+          </em>
+          <h1>{copy.title}</h1>
+          <p className="ck-meal-lead">{copy.lead}</p>
+          <p className="ck-meal-meta">In stock · {meal.pack}</p>
+
+          <div className="ck-meal-price-row">
+            <strong className="ck-meal-detail-price">{formatRupees(meal.price)}</strong>
+            <span className="ck-meal-price-rule" aria-hidden="true" />
+            <p className="ck-meal-serve">
+              <img className="ck-meal-cloche" src={serveCloche} alt="" />
+              <span>
+                <b>{copy.servingPrimary}</b>
+                {copy.servingHint}
+              </span>
+            </p>
+          </div>
+
+          <div className="ck-meal-cta">
+            <p className="ck-meal-cta-stop">
+              <BannerPinIcon />
+              <span>
+                <strong>Pickup at {stop.name} bus stand</strong>
+                <em>{formatBannerDate(journey.date)}</em>
+              </span>
+            </p>
+            <label className="ck-meal-qty">
+              <span>Quantity</span>
+              <div className="ck-meal-qty-box">
+                <button type="button" aria-label={`Remove ${meal.name}`} onClick={() => setQty(meal.id, Math.max(0, displayQty - 1))}>
+                  −
+                </button>
+                <em>{displayQty}</em>
+                <button
+                  type="button"
+                  aria-label={`Add ${meal.name}`}
+                  onClick={() => (qty > 0 ? setQty(meal.id, qty + 1) : addMeal(meal))}
+                >
+                  +
+                </button>
+              </div>
+            </label>
+            <button
+              className="ck-meal-addbag"
+              type="button"
+              onClick={() => (qty > 0 ? setQty(meal.id, qty + 1) : addMeal(meal))}
+            >
+              Add to meal bag · {formatRupees(meal.price)}
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <div className="ck-meal-panels">
+        <article className="ck-meal-about">
+          <BookIcon />
+          <div>
+            <h2>{copy.aboutHeading}</h2>
+            <p>{copy.about}</p>
+          </div>
+        </article>
+        <article className="ck-meal-pickup-note">
+          <BannerPinIcon />
+          <div>
+            <strong>Pickup information</strong>
+            <p>
+              Collect near the main entrance, {stop.name} bus stand. Grocery packs are handed over with your food order.
+            </p>
+          </div>
+        </article>
+      </div>
+
+      <div className="ck-m-meal">
+        <img className="ck-m-meal-hero" src={meal.photo} alt="" />
+        <div className="ck-m-meal-top">
+          <div>
+            <h1>{copy.mobileTitle}</h1>
+            <p>{copy.mobileLead}</p>
+          </div>
+        </div>
+        <div className="ck-m-meal-price-row">
+          <strong>{formatRupees(meal.price)}</strong>
+          {qty > 0 ? (
+            <Stepper name={meal.name} qty={qty} onQty={(next) => setQty(meal.id, next)} />
+          ) : (
+            <button className="ck-add" type="button" onClick={() => addMeal(meal)}>
+              Add +
+            </button>
+          )}
+        </div>
+        <p className="ck-m-meal-pack">{meal.pack} · In stock</p>
+        <article className="ck-m-meal-about">
+          <h2>{copy.aboutHeading}</h2>
+          <p>{copy.about}</p>
+        </article>
+      </div>
+    </main>
+  );
 }
 
 function FoodDetail({
@@ -6533,12 +6979,11 @@ function Chip({
   );
 }
 
-function MobileTabBar({ active }: { active: "home" | "orders" | "track" | "profile" }) {
-  const { routes } = useKitchenFlow();
+function MobileTabBar({ active }: { active: "home" | "snacks" | "grocery" | "profile" }) {
   const items = [
     { id: "home", label: "Home", icon: <HomeNavIcon />, path: PATHS.cooks },
-    { id: "orders", label: "My Orders", icon: <OrdersNavIcon />, path: PATHS.myOrders },
-    { id: "track", label: "Track Journey", icon: <TrackNavIcon />, path: routes.trackOrder },
+    { id: "snacks", label: "Snacks", icon: <SnacksNavIcon />, path: PATHS.snacks },
+    { id: "grocery", label: "Grocery", icon: <GroceryNavIcon />, path: PATHS.grocery },
     { id: "profile", label: "Profile", icon: <ProfileNavIcon />, path: PATHS.profile },
   ] as const;
 
@@ -6626,6 +7071,36 @@ function OrdersNavIcon() {
     <svg width="22" height="22" viewBox="0 0 22 22" fill="none" aria-hidden="true">
       <rect x="5" y="3.5" width="12" height="15" rx="2" stroke="currentColor" strokeWidth="1.5" />
       <path d="M8 8h6M8 11.5h6M8 15h4" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+function SnacksNavIcon() {
+  return (
+    <svg width="22" height="22" viewBox="0 0 22 22" fill="none" aria-hidden="true">
+      <rect x="3.4" y="9.2" width="15.2" height="8.8" rx="1.6" stroke="currentColor" strokeWidth="1.5" />
+      <path d="M3.4 12.4h15.2M11 9.2v8.8" stroke="currentColor" strokeWidth="1.5" />
+      <path
+        d="M6.6 6.2c1-.9 2.7-.4 3.4 1.1.7-1.5 2.4-2 3.4-1.1.7.7.3 2-1.1 3H7.7C6.3 8.2 5.9 6.9 6.6 6.2Z"
+        stroke="currentColor"
+        strokeWidth="1.5"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+function GroceryNavIcon() {
+  return (
+    <svg width="22" height="22" viewBox="0 0 22 22" fill="none" aria-hidden="true">
+      <path
+        d="M5.2 7.2h11.6l-.8 9.2a1.8 1.8 0 0 1-1.8 1.6H7.8a1.8 1.8 0 0 1-1.8-1.6L5.2 7.2Z"
+        stroke="currentColor"
+        strokeWidth="1.5"
+        strokeLinejoin="round"
+      />
+      <path d="M8.2 7.2V5.6a2.8 2.8 0 0 1 5.6 0v1.6" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+      <path d="M8.6 11.2v3.2M13.4 11.2v3.2" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
     </svg>
   );
 }
@@ -6731,7 +7206,7 @@ function ProfileIcon() {
   );
 }
 
-type AccountSection = "profile" | "orders" | "payments" | "notifications" | "settings" | "support" | "about" | "logout";
+type AccountSection = "profile" | "orders" | "track" | "payments" | "notifications" | "settings" | "support" | "about" | "logout";
 
 function AccountSidebar({
   active,
@@ -6747,6 +7222,7 @@ function AccountSidebar({
   const items: { id: AccountSection; label: string; description: string; path: string; icon: ReactNode; mobileOnly?: boolean }[] = [
     { id: "profile", label: "My Profile", description: "Name, mobile number, email", path: PATHS.profile, icon: <ProfileIcon /> },
     { id: "orders", label: "My Orders", description: "View and track your orders", path: PATHS.myOrders, icon: <OrdersNavIcon /> },
+    { id: "track", label: "Track Journey", description: "Follow your order on the way", path: routes.trackOrder, icon: <TrackNavIcon /> },
     { id: "payments", label: "Payment methods", description: "Manage cards and UPI", path: routes.paymentMethod, icon: <CreditCardIcon />, mobileOnly: true },
     { id: "notifications", label: "Notifications", description: "Order updates and offers", path: PATHS.notifications, icon: <NotificationIcon /> },
     { id: "settings", label: "App settings", description: "Language, privacy and more", path: PATHS.appSettings, icon: <SettingsIcon /> },
@@ -8327,6 +8803,8 @@ function MobileAppSettings({
 const SUPPORT_FAQS = getFaqsForSurface("support");
 const FAQ_PAGE_CONTENT = getFaqsForSurface("faq");
 
+const SUPPORT_CALL_TEL = "+917382987332";
+
 const MOBILE_HELP_LINKS = [
   { id: "faqs", title: "FAQs", detail: "Find answers to common questions", icon: "faqs" as const },
   { id: "chat", title: "Chat with us", detail: "Get instant help from our support team", icon: "chat" as const },
@@ -8334,7 +8812,6 @@ const MOBILE_HELP_LINKS = [
   { id: "email", title: "Email support", detail: "Send us your queries", icon: "email" as const },
   { id: "report", title: "Report an issue", detail: "Let us know if something isn’t working", icon: "report" as const },
   { id: "safety", title: "Safety & guidelines", detail: "Learn about safe and responsible usage", icon: "safety" as const },
-  { id: "guide", title: "User guide", detail: "Learn how to use Aahaa", icon: "guide" as const },
 ];
 
 function MobileHelpSupportIcon({ type }: { type: (typeof MOBILE_HELP_LINKS)[number]["icon"] }) {
@@ -8343,8 +8820,7 @@ function MobileHelpSupportIcon({ type }: { type: (typeof MOBILE_HELP_LINKS)[numb
   if (type === "call") return <PhoneIcon />;
   if (type === "email") return <EmailIcon />;
   if (type === "report") return <AlertIcon />;
-  if (type === "safety") return <ShieldIcon />;
-  return <BookIcon />;
+  return <ShieldIcon />;
 }
 
 function MobileHelpSupport() {
@@ -8377,6 +8853,10 @@ function MobileHelpSupport() {
               }
               if (item.id === "chat") {
                 navigate(PATHS.chatSupport);
+                return;
+              }
+              if (item.id === "call") {
+                window.location.href = `tel:${SUPPORT_CALL_TEL}`;
                 return;
               }
               if (item.id === "email") {

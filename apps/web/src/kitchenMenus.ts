@@ -1,5 +1,6 @@
 import type { Meal } from "./cookData";
 import { LAKSHMI_MEALS } from "./cookData";
+import { getGroceryProducts, GROCERY_KITCHEN_ID } from "./groceryData";
 import { applyIncharaFoodImages } from "./incharaFoodImages";
 import { INCHARA_MEALS } from "./incharaMenu";
 import { applyKavitaFoodImages } from "./kavitaFoodImages";
@@ -43,6 +44,9 @@ export function isCatalogueKitchenId(kitchenId: string): kitchenId is CatalogueK
 }
 
 export function getKitchenMeals(kitchenId: string): Meal[] {
+  if (kitchenId === GROCERY_KITCHEN_ID) {
+    return getGroceryProducts();
+  }
   return [...(KITCHEN_MENUS[kitchenId] ?? [])];
 }
 

@@ -13,6 +13,7 @@ import {
   KitchenMenuStatus,
   loadCustomerKitchenMeal,
   loadCustomerKitchenMeals,
+  loadCustomerKitchenMenuSummary,
   lookupCustomerKitchen,
   MealDietMark,
 } from "./customerKitchenMenu";
@@ -137,6 +138,59 @@ describe("customer Home Chef dynamic menu", () => {
     await expect(
       countCustomerKitchenMenuItems(["kitchen-one", "kitchen-two"], "kitchen.jpg"),
     ).resolves.toEqual({ meals: 4, snacks: 2 });
+  });
+
+  it("lists available snacks from every kitchen for the cooks snacks filter", async () => {
+    listDishesMock.mockImplementation(async (kitchenId) => [
+      dish({
+        id: `${kitchenId}-meal`,
+        kitchenId,
+        categoryCode: "meals",
+      }),
+      dish({
+        id: `${kitchenId}-snack`,
+        kitchenId,
+        code: `${kitchenId}-snack`,
+        name: `${kitchenId} mixture`,
+        categoryCode: "snacks",
+      }),
+      dish({
+        id: `${kitchenId}-hidden-snack`,
+        kitchenId,
+        categoryCode: "snacks",
+        isAvailable: false,
+      }),
+    ]);
+
+    const summary = await loadCustomerKitchenMenuSummary(
+      [
+        { id: "kitchen-one", name: "One's Kitchen" },
+        { id: "kitchen-two", name: "Two's Kitchen" },
+      ],
+      "kitchen.jpg",
+    );
+
+    expect(summary.counts).toEqual({ meals: 2, snacks: 2 });
+    expect(summary.snacks).toEqual([
+      {
+        kitchenId: "kitchen-one",
+        kitchenName: "One's Kitchen",
+        meal: expect.objectContaining({
+          id: "kitchen-one-snack",
+          name: "kitchen-one mixture",
+          category: "snacks",
+        }),
+      },
+      {
+        kitchenId: "kitchen-two",
+        kitchenName: "Two's Kitchen",
+        meal: expect.objectContaining({
+          id: "kitchen-two-snack",
+          name: "kitchen-two mixture",
+          category: "snacks",
+        }),
+      },
+    ]);
   });
 
   it("keeps all four catalogue menus static and does not request dynamic dishes", async () => {

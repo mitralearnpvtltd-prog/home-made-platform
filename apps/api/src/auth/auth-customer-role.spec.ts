@@ -184,6 +184,12 @@ function createRegisterMocks(options: {
     serviceRoleKey: 'service',
     isConfigured: true,
   };
+  const authSessions = {
+    createSession: jest.fn().mockResolvedValue(undefined),
+    assertActiveSession: jest.fn().mockResolvedValue(undefined),
+    refreshSession: jest.fn(),
+    revokeSession: jest.fn().mockResolvedValue(undefined),
+  };
 
   const service = new AuthService(
     config as never,
@@ -209,10 +215,12 @@ function createRegisterMocks(options: {
       }),
       recordAcceptance,
     } as never,
+    authSessions as never,
   );
 
   return {
     service,
+    authSessions,
     admin,
     anon,
     otpService,
@@ -254,6 +262,10 @@ describe('AuthService.register customer role assignment', () => {
       otp: dto.otp,
     });
     expect(result.profile.id).toBe(mock.createdUserId);
+    expect(mock.authSessions.createSession).toHaveBeenCalledWith(
+      mock.createdUserId,
+      result.session,
+    );
     expect(mock.roleFilters).toContainEqual({
       op: 'eq',
       col: 'code',
@@ -500,6 +512,12 @@ describe('AuthService.register customer role assignment', () => {
       {
         validateConsent: jest.fn(() => 'customer_terms_v1'),
         recordAcceptance: jest.fn().mockResolvedValue(undefined),
+      } as never,
+      {
+        createSession: jest.fn().mockResolvedValue(undefined),
+        assertActiveSession: jest.fn().mockResolvedValue(undefined),
+        refreshSession: jest.fn(),
+        revokeSession: jest.fn().mockResolvedValue(undefined),
       } as never,
     );
     await expect(service.register(dto)).rejects.toBeInstanceOf(

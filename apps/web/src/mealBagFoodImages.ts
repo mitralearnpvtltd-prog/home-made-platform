@@ -392,7 +392,8 @@ const FALLBACK_HOT: MealBagAnimProfile = {
 export function mealBagAnimProfile(meal: Meal): MealBagAnimProfile {
   const exact = MEAL_BAG_ANIM_PROFILES[meal.id];
   if (exact) return exact;
-  if (meal.category === "snacks") return SNACK_PROFILE;
+  // Snacks and grocery packs are not hot food — no steam/aroma FX.
+  if (meal.category === "snacks" || meal.category === "grocery") return SNACK_PROFILE;
   return FALLBACK_HOT;
 }
 

@@ -9,7 +9,7 @@ export type PersistedBagLine = {
 };
 
 function categoryFromCode(code: string | null): MealCategory {
-  if (code === "breakfast" || code === "snacks" || code === "meals") {
+  if (code === "breakfast" || code === "snacks" || code === "meals" || code === "grocery") {
     return code;
   }
   return "meals";

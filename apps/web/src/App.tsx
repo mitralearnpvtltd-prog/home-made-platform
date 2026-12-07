@@ -3,6 +3,7 @@ import { AdminApp } from "./admin/AdminApp";
 import { AuthOverlay } from "./AuthOverlay";
 import { CookPages } from "./CookPages";
 import { LandingPage } from "./LandingPage";
+import { parseGroceryPath } from "./groceryData";
 import {
   AUTH_PATHS,
   currentPath,
@@ -101,6 +102,7 @@ export function App() {
   }, []);
 
   const kitchenRoute = parseKitchenPath(path);
+  const groceryRoute = parseGroceryPath(path);
   const legacyKitchenPath = rewriteLegacyKitchenPath(path);
 
   useEffect(() => {
@@ -127,6 +129,9 @@ export function App() {
 
   if (
     path === PATHS.cooks ||
+    path === PATHS.snacks ||
+    path === PATHS.grocery ||
+    groceryRoute !== null ||
     path === PATHS.cart ||
     kitchenRoute !== null ||
     legacyKitchenPath !== null ||

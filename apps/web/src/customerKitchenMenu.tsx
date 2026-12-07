@@ -10,6 +10,12 @@ export type CustomerKitchenMenuCounts = {
   snacks: number;
 };
 
+export type CustomerKitchenSnack = {
+  kitchenId: string;
+  kitchenName: string;
+  meal: Meal;
+};
+
 export type CustomerKitchenLookup<T> =
   | { kind: "active"; kitchen: T }
   | { kind: "missing" }
@@ -56,16 +62,43 @@ export async function countCustomerKitchenMenuItems(
   fallbackPhoto: string,
   signal?: AbortSignal,
 ): Promise<CustomerKitchenMenuCounts> {
-  const menus = await Promise.all(
-    kitchenIds.map((kitchenId) => loadCustomerKitchenMeals(kitchenId, fallbackPhoto, signal)),
+  const summary = await loadCustomerKitchenMenuSummary(
+    kitchenIds.map((id) => ({ id, name: id })),
+    fallbackPhoto,
+    signal,
   );
-  return menus.flat().reduce<CustomerKitchenMenuCounts>(
-    (counts, meal) => {
-      if (meal.category === "snacks") counts.snacks += 1;
-      else counts.meals += 1;
-      return counts;
+  return summary.counts;
+}
+
+export async function loadCustomerKitchenMenuSummary(
+  kitchens: readonly { id: string; name: string }[],
+  fallbackPhoto: string,
+  signal?: AbortSignal,
+): Promise<{ counts: CustomerKitchenMenuCounts; snacks: CustomerKitchenSnack[] }> {
+  const menus = await Promise.all(
+    kitchens.map(async (kitchen) => {
+      const meals = await loadCustomerKitchenMeals(kitchen.id, fallbackPhoto, signal);
+      return { kitchen, meals };
+    }),
+  );
+
+  return menus.reduce<{ counts: CustomerKitchenMenuCounts; snacks: CustomerKitchenSnack[] }>(
+    (summary, { kitchen, meals }) => {
+      for (const meal of meals) {
+        if (meal.category === "snacks") {
+          summary.counts.snacks += 1;
+          summary.snacks.push({
+            kitchenId: kitchen.id,
+            kitchenName: kitchen.name,
+            meal,
+          });
+        } else {
+          summary.counts.meals += 1;
+        }
+      }
+      return summary;
     },
-    { meals: 0, snacks: 0 },
+    { counts: { meals: 0, snacks: 0 }, snacks: [] },
   );
 }
 

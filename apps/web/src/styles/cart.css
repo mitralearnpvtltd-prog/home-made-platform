@@ -19,8 +19,8 @@
 .cart-header {
   display: flex;
   align-items: center;
-  height: 36px;
-  padding: 0 14px;
+  height: 40px;
+  padding: 0 14px 4px;
 }
 
 .cart-back,
@@ -58,12 +58,31 @@
 }
 
 .cart-wordmark {
+  position: relative;
+  display: inline-block;
   margin-left: 6px;
+  overflow: visible;
   color: #fd451a;
   font-family: var(--font-family);
-  font-size: 18px;
+  font-size: 22px;
   font-weight: 600;
   line-height: 1;
+}
+
+.cart-mark-aa {
+  position: relative;
+  display: inline-block;
+}
+
+.cart-smile {
+  position: absolute;
+  left: 13%;
+  right: auto;
+  bottom: -10px;
+  width: 51%;
+  height: 10px;
+  pointer-events: none;
+  transform: translateX(4px);
 }
 
 .cart-bag-icon {
