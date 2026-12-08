@@ -65,7 +65,7 @@ describe('AuthController customer login responses', () => {
       authUser: { id: 'customer-id', accessToken: 'access-value' },
     } as never;
 
-    await expect(controller.logout(request)).resolves.toBeUndefined();
+    await expect(controller.logout(request)).resolves.toEqual({ ok: true });
     expect(authService.logout).toHaveBeenCalledWith(
       'access-value',
       'customer-id',

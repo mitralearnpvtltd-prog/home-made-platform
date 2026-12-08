@@ -3013,6 +3013,31 @@
   box-shadow: 0 8px 24px rgb(41 6 0 / 6%);
 }
 
+.ck-home-collector {
+  display: grid;
+  gap: 12px;
+  margin: 18px 0 8px;
+  padding: 18px 16px;
+  border: 1px solid #f0d9d2;
+  border-radius: 16px;
+  background: linear-gradient(180deg, #fff8f4 0%, #ffffff 72%);
+  box-shadow: 0 10px 28px rgb(41 6 0 / 7%);
+}
+
+.ck-home-collector-head h2 {
+  margin: 0;
+  color: #290600;
+  font-size: 20px;
+  line-height: 1.25;
+}
+
+.ck-home-collector-head p {
+  margin: 4px 0 0;
+  color: #7a645d;
+  font-size: 13px;
+  line-height: 1.4;
+}
+
 .ck-menu-collector--mobile {
   display: none;
 }

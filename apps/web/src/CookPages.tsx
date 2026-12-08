@@ -105,6 +105,18 @@ import {
 } from "./lib/paymentStatus";
 import { readJourneySelection, writeJourneySelection } from "./lib/journeySession";
 import {
+  MISSING_COLLECTOR_HOME_MESSAGE,
+  readCollectorSelection,
+  writeCollectorSelection,
+  type CollectorOrderingFor,
+} from "./lib/collectorSession";
+import {
+  checkoutBagHasItems,
+  EMPTY_CHECKOUT_CART_MESSAGE,
+  ensureServerCartForCheckout,
+  resolveCheckoutKitchenId,
+} from "./lib/checkoutCart";
+import {
   FAQ_CATEGORIES,
   getFaqsForSurface,
   type FaqCategory,
@@ -259,14 +271,35 @@ export function CookPages({ path }: { path: string }) {
     writeJourneySelection(journey);
   }, [journey]);
   const [kitchenNote, setKitchenNote] = useState("");
-  const [pickupName, setPickupName] = useState("");
-  const [pickupPhone, setPickupPhone] = useState("");
-  const [orderingFor, setOrderingFor] = useState<"myself" | "someone-else" | null>(null);
-  const [someoneElseName, setSomeoneElseName] = useState("");
-  const [someoneElsePhone, setSomeoneElsePhone] = useState("");
+  const [collectorSeed] = useState(() => readCollectorSelection());
+  const [pickupName, setPickupName] = useState(collectorSeed.pickupName);
+  const [pickupPhone, setPickupPhone] = useState(collectorSeed.pickupPhone);
+  const [orderingFor, setOrderingFor] = useState<CollectorOrderingFor | null>(collectorSeed.orderingFor);
+  const [someoneElseName, setSomeoneElseName] = useState(collectorSeed.someoneElseName);
+  const [someoneElsePhone, setSomeoneElsePhone] = useState(collectorSeed.someoneElsePhone);
   const [collectionPoint, setCollectionPoint] = useState("Main entrance near bus-stop sign");
-  const [busNumber, setBusNumber] = useState("");
-  const [seatNumber, setSeatNumber] = useState("");
+  const [busNumber, setBusNumber] = useState(collectorSeed.busNumber);
+  const [seatNumber, setSeatNumber] = useState(collectorSeed.seatNumber);
+
+  useEffect(() => {
+    writeCollectorSelection({
+      orderingFor,
+      pickupName,
+      pickupPhone,
+      someoneElseName,
+      someoneElsePhone,
+      busNumber,
+      seatNumber,
+    });
+  }, [
+    orderingFor,
+    pickupName,
+    pickupPhone,
+    someoneElseName,
+    someoneElsePhone,
+    busNumber,
+    seatNumber,
+  ]);
   const [pickupNote, setPickupNote] = useState("");
   const [pickupConfirmed, setPickupConfirmed] = useState(false);
   const [paymentMethod] = useState<PaymentMethod>("google-pay");
@@ -459,19 +492,22 @@ export function CookPages({ path }: { path: string }) {
     const unpaidRetryId = activeOrder?.id
       ?? orderIdFromLocationSearch()
       ?? readActiveOrderId();
+    const guestCart = readGuestCart();
+    const hasItems = checkoutBagHasItems(bag, guestCart?.items ?? null);
 
-    if (bag.length === 0 && !unpaidRetryId) {
-      setPlaceOrderError("Your Meal Bag is empty. Add food before placing an order.");
+    if (!hasItems && !unpaidRetryId) {
+      setPlaceOrderError(EMPTY_CHECKOUT_CART_MESSAGE);
       return;
     }
 
     const mobileCheckout = window.matchMedia("(max-width: 767px)").matches;
     const cachedProfile = readCachedProfile();
-    if (bag.length > 0 && !orderingFor) {
-      setPlaceOrderError("Please choose who will collect your order.");
+    if (hasItems && !orderingFor) {
+      setPlaceOrderError(MISSING_COLLECTOR_HOME_MESSAGE);
+      navigate(PATHS.cooks);
       return;
     }
-    if (mobileCheckout && path === PATHS.cart && bag.length > 0) {
+    if (mobileCheckout && path === PATHS.cart && hasItems) {
       if (!pickupName.trim() || !pickupPhone.trim()) {
         setPlaceOrderError("Please enter the collector’s name and mobile number.");
         return;
@@ -484,7 +520,7 @@ export function CookPages({ path }: { path: string }) {
       pickupPhone.trim()
       || (mobileCheckout && cachedProfile?.phone ? formatProfilePhone(cachedProfile.phone) : "");
 
-    if (bag.length > 0) {
+    if (hasItems) {
       if (options?.requirePickupConfirmation) {
         const pickupError = validateDesktopConfirmPickup({
           orderingFor,
@@ -501,6 +537,7 @@ export function CookPages({ path }: { path: string }) {
         });
         if (pickupError) {
           setPlaceOrderError(pickupError);
+          if (pickupError === MISSING_COLLECTOR_HOME_MESSAGE) navigate(PATHS.cooks);
           return;
         }
       }
@@ -518,11 +555,36 @@ export function CookPages({ path }: { path: string }) {
       }
     }
 
+    const checkoutKitchenId = resolveCheckoutKitchenId({
+      guestKitchenId: guestCart?.kitchenId,
+      bagKitchenId:
+        bag.some((line) => line.meal.category === "grocery")
+          ? GROCERY_KITCHEN_ID
+          : null,
+      activeKitchenId: activeKitchen.id,
+    });
+
     setPlacingOrder(true);
     try {
       let order = activeOrder;
 
-      if (bag.length > 0) {
+      if (hasItems) {
+        if (!checkoutKitchenId) {
+          setPlaceOrderError(EMPTY_CHECKOUT_CART_MESSAGE);
+          return;
+        }
+        // Grocery/listing snacks are guest-persisted; sync into the server cart
+        // before order_create_from_cart or the API reports an empty Meal Bag.
+        const synced = await ensureServerCartForCheckout({
+          kitchenId: checkoutKitchenId,
+          bag,
+        });
+        if (!synced.ok) {
+          setPlaceOrderError(synced.message);
+          return;
+        }
+        applyCartToBag(checkoutKitchenId, synced.cart);
+
         order = await createOrder({
           idempotencyKey: getCheckoutIdempotencyKey(),
           collectorName,
@@ -537,7 +599,7 @@ export function CookPages({ path }: { path: string }) {
           journeyDate: journeyDateIso(journey.date),
           busNumber: busNumber.trim() || undefined,
           seatNumber: seatNumber.trim() || undefined,
-          kitchenId: activeKitchen.id,
+          kitchenId: checkoutKitchenId,
           paymentMethod: checkoutPaymentMethod,
         });
         clearCheckoutIdempotencyKey();
@@ -873,11 +935,11 @@ export function CookPages({ path }: { path: string }) {
   }, [path, cooksHomePage, menuPage]);
 
   useEffect(() => {
-    if (!(cooksHomePage || groceryDetailPage)) return;
+    if (!(cooksHomePage || groceryDetailPage || path === PATHS.cart)) return;
     const guest = readGuestCart();
     if (!guest?.kitchenId) return;
-    if (guest.kitchenId === GROCERY_KITCHEN_ID) {
-      restoreGuestBagForKitchen(GROCERY_KITCHEN_ID);
+    if (guest.kitchenId === GROCERY_KITCHEN_ID || path === PATHS.cart) {
+      restoreGuestBagForKitchen(guest.kitchenId);
       return;
     }
     if (snacksPage) {
@@ -939,11 +1001,18 @@ export function CookPages({ path }: { path: string }) {
 
   if (path === PATHS.cart) {
     const guestCartKitchenId = readGuestCart()?.kitchenId;
+    const cartKitchenId = resolveCheckoutKitchenId({
+      guestKitchenId: guestCartKitchenId,
+      bagKitchenId: bag.some((line) => line.meal.category === "grocery")
+        ? GROCERY_KITCHEN_ID
+        : guestCartKitchenId,
+      activeKitchenId: activeKitchen.id,
+    });
     const cartKitchen =
-      (guestCartKitchenId === GROCERY_KITCHEN_ID
+      (cartKitchenId === GROCERY_KITCHEN_ID
         ? GROCERY_MENU_KITCHEN
-        : guestCartKitchenId
-          ? getMenuKitchenFallback(guestCartKitchenId)
+        : cartKitchenId
+          ? getMenuKitchenFallback(cartKitchenId)
           : null)
       ?? activeKitchen;
     return (
@@ -954,7 +1023,29 @@ export function CookPages({ path }: { path: string }) {
           journey={journey}
           setJourney={setJourney}
           stop={stop}
-          setQty={setQty}
+          setQty={(id, qty) => {
+            if (cartKitchenId === GROCERY_KITCHEN_ID) {
+              setGroceryQty(id, qty);
+              return;
+            }
+            // Persist qty against the cart's kitchen, not whatever menu was last opened.
+            if (cartKitchenId && cartKitchenId !== activeKitchen.id) {
+              const existing = bag.find((line) => line.meal.id === id);
+              if (qty > 0 && existing && qty > existing.qty) {
+                showBagAddedToast(existing.meal);
+              }
+              setBag((current) => {
+                const next =
+                  qty <= 0
+                    ? current.filter((line) => line.meal.id !== id)
+                    : current.map((line) => (line.meal.id === id ? { ...line, qty } : line));
+                persistGuestBag(cartKitchenId, next);
+                return next;
+              });
+              return;
+            }
+            setQty(id, qty);
+          }}
           bagThumbPulse={bagThumbPulse}
           checkoutPaymentMethod={checkoutPaymentMethod}
           setCheckoutPaymentMethod={setCheckoutPaymentMethod}
@@ -970,7 +1061,11 @@ export function CookPages({ path }: { path: string }) {
               void placeOrderFromCheckout();
               return;
             }
-            navigate(routes.paymentMethod);
+            navigate(
+              cartKitchenId
+                ? kitchenPaths(cartKitchenId).paymentMethod
+                : routes.paymentMethod,
+            );
           }}
         />
       </KitchenFlowContext.Provider>
@@ -1098,20 +1193,6 @@ export function CookPages({ path }: { path: string }) {
               setQty={setQty}
               journey={journey}
               stop={stop}
-              orderingFor={orderingFor}
-              setOrderingFor={setOrderingFor}
-              pickupName={pickupName}
-              setPickupName={setPickupName}
-              pickupPhone={pickupPhone}
-              setPickupPhone={setPickupPhone}
-              someoneElseName={someoneElseName}
-              setSomeoneElseName={setSomeoneElseName}
-              someoneElsePhone={someoneElsePhone}
-              setSomeoneElsePhone={setSomeoneElsePhone}
-              busNumber={busNumber}
-              setBusNumber={setBusNumber}
-              seatNumber={seatNumber}
-              setSeatNumber={setSeatNumber}
               onContinue={() => {
                 const mobile = window.matchMedia("(max-width: 767px)").matches;
                 if (mobile) {
@@ -1277,6 +1358,20 @@ export function CookPages({ path }: { path: string }) {
               stop={stop}
               initialFilter={snacksPage ? "snacks" : groceryListingPage ? "grocery" : "all"}
               bag={bag}
+              orderingFor={orderingFor}
+              setOrderingFor={setOrderingFor}
+              pickupName={pickupName}
+              setPickupName={setPickupName}
+              pickupPhone={pickupPhone}
+              setPickupPhone={setPickupPhone}
+              someoneElseName={someoneElseName}
+              setSomeoneElseName={setSomeoneElseName}
+              someoneElsePhone={someoneElsePhone}
+              setSomeoneElsePhone={setSomeoneElsePhone}
+              busNumber={busNumber}
+              setBusNumber={setBusNumber}
+              seatNumber={seatNumber}
+              setSeatNumber={setSeatNumber}
               onAddGrocery={addGrocery}
               onGroceryQty={setGroceryQty}
               onAddSnack={addListingSnack}
@@ -1859,11 +1954,192 @@ function mapKitchenToCook(item: KitchenListItem): Cook {
   };
 }
 
+function HomeCollectorSection({
+  orderingFor,
+  setOrderingFor,
+  pickupName,
+  setPickupName,
+  pickupPhone,
+  setPickupPhone,
+  someoneElseName,
+  setSomeoneElseName,
+  someoneElsePhone,
+  setSomeoneElsePhone,
+  busNumber,
+  setBusNumber,
+  seatNumber,
+  setSeatNumber,
+}: {
+  orderingFor: CollectorOrderingFor | null;
+  setOrderingFor: (value: CollectorOrderingFor | null) => void;
+  pickupName: string;
+  setPickupName: (name: string) => void;
+  pickupPhone: string;
+  setPickupPhone: (phone: string) => void;
+  someoneElseName: string;
+  setSomeoneElseName: (name: string) => void;
+  someoneElsePhone: string;
+  setSomeoneElsePhone: (phone: string) => void;
+  busNumber: string;
+  setBusNumber: (value: string) => void;
+  seatNumber: string;
+  setSeatNumber: (value: string) => void;
+}) {
+  const [profileLoading, setProfileLoading] = useState(false);
+  const [profileError, setProfileError] = useState("");
+
+  useEffect(() => {
+    if (orderingFor !== "myself") return;
+
+    let cancelled = false;
+    const cached = readCachedProfile();
+    const cachedName = profileNameForCheckout(cached?.fullName);
+    const cachedPhone = profilePhoneForCheckout(cached?.phone);
+    setPickupName(cachedName);
+    setPickupPhone(cachedPhone);
+    setProfileError("");
+    setProfileLoading(hasAuthSession());
+
+    if (!hasAuthSession()) {
+      setProfileLoading(false);
+      return;
+    }
+
+    void getMyProfile()
+      .then((profile) => {
+        if (cancelled) return;
+        cacheProfile(profile);
+        setPickupName(profileNameForCheckout(profile.fullName));
+        setPickupPhone(profilePhoneForCheckout(profile.phone));
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setProfileError("Could not load your registered details. Please try again.");
+      })
+      .finally(() => {
+        if (!cancelled) setProfileLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [orderingFor, setPickupName, setPickupPhone]);
+
+  function chooseCollector(value: CollectorOrderingFor) {
+    setOrderingFor(value);
+    setProfileError("");
+    if (value === "myself") {
+      setPickupName("");
+      setPickupPhone("");
+      return;
+    }
+    setPickupName(someoneElseName);
+    setPickupPhone(someoneElsePhone);
+  }
+
+  return (
+    <section className="ck-home-collector" aria-labelledby="home-collector-title">
+      <div className="ck-home-collector-head">
+        <h2 id="home-collector-title">Who&apos;s collecting?</h2>
+        <p>Choose before you browse home cooks, snacks or grocery.</p>
+      </div>
+      <div className="ck-menu-collector-options" role="radiogroup" aria-label="Who is collecting the order">
+        <label className={orderingFor === "myself" ? "is-selected" : undefined}>
+          <input
+            type="radio"
+            name="home-ordering-for"
+            value="myself"
+            checked={orderingFor === "myself"}
+            onChange={() => chooseCollector("myself")}
+          />
+          Myself
+        </label>
+        <label className={orderingFor === "someone-else" ? "is-selected" : undefined}>
+          <input
+            type="radio"
+            name="home-ordering-for"
+            value="someone-else"
+            checked={orderingFor === "someone-else"}
+            onChange={() => chooseCollector("someone-else")}
+          />
+          Someone else
+        </label>
+      </div>
+      {orderingFor === "myself" ? (
+        <div className="ck-menu-collector-details" aria-live="polite">
+          {profileLoading ? (
+            <p>Loading registered details…</p>
+          ) : pickupName && pickupPhone ? (
+            <>
+              <p><span>Full name</span><strong>{pickupName}</strong></p>
+              <p><span>Mobile number</span><strong>{pickupPhone}</strong></p>
+              {profileError ? <p className="ck-menu-collector-error" role="alert">{profileError}</p> : null}
+            </>
+          ) : (
+            <p role={profileError ? "alert" : undefined}>
+              {profileError || "Sign in or choose Someone else to enter collector details."}
+            </p>
+          )}
+        </div>
+      ) : null}
+      {orderingFor === "someone-else" ? (
+        <div className="ck-menu-collector-fields">
+          <label>
+            Full name
+            <input
+              autoComplete="name"
+              value={someoneElseName}
+              onChange={(event) => {
+                setSomeoneElseName(event.target.value);
+                setPickupName(event.target.value);
+              }}
+            />
+          </label>
+          <label>
+            Mobile number
+            <input
+              type="tel"
+              autoComplete="tel"
+              value={someoneElsePhone}
+              onChange={(event) => {
+                setSomeoneElsePhone(event.target.value);
+                setPickupPhone(event.target.value);
+              }}
+            />
+          </label>
+          <label>
+            Bus number
+            <input value={busNumber} onChange={(event) => setBusNumber(event.target.value)} />
+          </label>
+          <label>
+            Seat number
+            <input value={seatNumber} onChange={(event) => setSeatNumber(event.target.value)} />
+          </label>
+        </div>
+      ) : null}
+    </section>
+  );
+}
+
 function CookListing({
   journey,
   stop,
   initialFilter = "all",
   bag,
+  orderingFor,
+  setOrderingFor,
+  pickupName,
+  setPickupName,
+  pickupPhone,
+  setPickupPhone,
+  someoneElseName,
+  setSomeoneElseName,
+  someoneElsePhone,
+  setSomeoneElsePhone,
+  busNumber,
+  setBusNumber,
+  seatNumber,
+  setSeatNumber,
   onAddGrocery,
   onGroceryQty,
   onAddSnack,
@@ -1873,6 +2149,20 @@ function CookListing({
   stop: ReturnType<typeof pickupMeta>;
   initialFilter?: CookFilter;
   bag: BagLine[];
+  orderingFor: CollectorOrderingFor | null;
+  setOrderingFor: (value: CollectorOrderingFor | null) => void;
+  pickupName: string;
+  setPickupName: (name: string) => void;
+  pickupPhone: string;
+  setPickupPhone: (phone: string) => void;
+  someoneElseName: string;
+  setSomeoneElseName: (name: string) => void;
+  someoneElsePhone: string;
+  setSomeoneElsePhone: (phone: string) => void;
+  busNumber: string;
+  setBusNumber: (value: string) => void;
+  seatNumber: string;
+  setSeatNumber: (value: string) => void;
   onAddGrocery: (meal: Meal) => void;
   onGroceryQty: (id: string, qty: number) => void;
   onAddSnack: (meal: Meal, kitchenId: string) => void;
@@ -1927,7 +2217,10 @@ function CookListing({
       try {
         const rows = await listKitchens(controller.signal);
         if (controller.signal.aborted) return;
-        const mapped = rows.map(mapKitchenToCook);
+        // Grocery is a catalogue kitchen for cart/checkout, not a home-cook card.
+        const mapped = rows
+          .filter((item) => item.id !== GROCERY_KITCHEN_ID)
+          .map(mapKitchenToCook);
         setKitchens(mapped);
         setListStatus("ready");
         setListError("");
@@ -2084,6 +2377,23 @@ function CookListing({
         </div>
         <img className="ck-banner-art" src={imgBusStop} alt="" />
       </section>
+
+      <HomeCollectorSection
+        orderingFor={orderingFor}
+        setOrderingFor={setOrderingFor}
+        pickupName={pickupName}
+        setPickupName={setPickupName}
+        pickupPhone={pickupPhone}
+        setPickupPhone={setPickupPhone}
+        someoneElseName={someoneElseName}
+        setSomeoneElseName={setSomeoneElseName}
+        someoneElsePhone={someoneElsePhone}
+        setSomeoneElsePhone={setSomeoneElsePhone}
+        busNumber={busNumber}
+        setBusNumber={setBusNumber}
+        seatNumber={seatNumber}
+        setSeatNumber={setSeatNumber}
+      />
 
       <div className="ck-heading-row">
         <div>
@@ -2400,20 +2710,6 @@ function KitchenMenu({
   setQty,
   journey,
   stop,
-  orderingFor,
-  setOrderingFor,
-  pickupName,
-  setPickupName,
-  pickupPhone,
-  setPickupPhone,
-  someoneElseName,
-  setSomeoneElseName,
-  someoneElsePhone,
-  setSomeoneElsePhone,
-  busNumber,
-  setBusNumber,
-  seatNumber,
-  setSeatNumber,
   onContinue,
   guestConflict,
   guestConflictBusy,
@@ -2428,20 +2724,6 @@ function KitchenMenu({
   setQty: (id: string, qty: number) => void;
   journey: JourneyChoice;
   stop: ReturnType<typeof pickupMeta>;
-  orderingFor: "myself" | "someone-else" | null;
-  setOrderingFor: (value: "myself" | "someone-else" | null) => void;
-  pickupName: string;
-  setPickupName: (name: string) => void;
-  pickupPhone: string;
-  setPickupPhone: (phone: string) => void;
-  someoneElseName: string;
-  setSomeoneElseName: (name: string) => void;
-  someoneElsePhone: string;
-  setSomeoneElsePhone: (phone: string) => void;
-  busNumber: string;
-  setBusNumber: (value: string) => void;
-  seatNumber: string;
-  setSeatNumber: (value: string) => void;
   onContinue: () => void;
   guestConflict: GuestCartConflict | null;
   guestConflictBusy: boolean;
@@ -2451,8 +2733,6 @@ function KitchenMenu({
 }) {
   const [tab, setTab] = useState<MenuTab>("all");
   const [query, setQuery] = useState("");
-  const [profileLoading, setProfileLoading] = useState(false);
-  const [profileError, setProfileError] = useState("");
   const photo = kitchenPhoto(kitchen, cookLakshmiMenu);
   const ratingDesk = kitchenRatingDesk(kitchen);
   const ratingMobile = kitchenRatingMobile(kitchen);
@@ -2460,137 +2740,6 @@ function KitchenMenu({
   const hasReviews = kitchenHasReviews(kitchen);
   const showVegetarian = kitchen.isVegetarian === true;
   const { meals: catalogue, status: menuStatus, error: menuError, reload: reloadMenu } = useKitchenMenuMeals(kitchen.id, photo);
-
-  useEffect(() => {
-    if (orderingFor !== "myself") return;
-
-    let cancelled = false;
-    const cached = readCachedProfile();
-    const cachedName = profileNameForCheckout(cached?.fullName);
-    const cachedPhone = profilePhoneForCheckout(cached?.phone);
-    setPickupName(cachedName);
-    setPickupPhone(cachedPhone);
-    setProfileError("");
-    setProfileLoading(hasAuthSession());
-
-    if (!hasAuthSession()) return;
-
-    void getMyProfile()
-      .then((profile) => {
-        if (cancelled) return;
-        cacheProfile(profile);
-        setPickupName(profileNameForCheckout(profile.fullName));
-        setPickupPhone(profilePhoneForCheckout(profile.phone));
-      })
-      .catch(() => {
-        if (cancelled) return;
-        setProfileError("Could not load your registered details. Please try again.");
-      })
-      .finally(() => {
-        if (!cancelled) setProfileLoading(false);
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [orderingFor, setPickupName, setPickupPhone]);
-
-  function chooseMenuCollector(value: "myself" | "someone-else") {
-    setOrderingFor(value);
-    setProfileError("");
-    if (value === "myself") {
-      setPickupName("");
-      setPickupPhone("");
-      return;
-    }
-    setPickupName(someoneElseName);
-    setPickupPhone(someoneElsePhone);
-  }
-
-  function renderMenuCollector(radioName: string, titleId: string, mobile = false) {
-    return (
-      <section
-        className={`ck-menu-collector${mobile ? " ck-menu-collector--mobile" : ""}`}
-        aria-labelledby={titleId}
-      >
-        <h3 id={titleId}>Who&apos;s collecting?</h3>
-        <div className="ck-menu-collector-options" role="radiogroup" aria-label="Who is collecting the order">
-          <label className={orderingFor === "myself" ? "is-selected" : undefined}>
-            <input
-              type="radio"
-              name={radioName}
-              value="myself"
-              checked={orderingFor === "myself"}
-              onChange={() => chooseMenuCollector("myself")}
-            />
-            Myself
-          </label>
-          <label className={orderingFor === "someone-else" ? "is-selected" : undefined}>
-            <input
-              type="radio"
-              name={radioName}
-              value="someone-else"
-              checked={orderingFor === "someone-else"}
-              onChange={() => chooseMenuCollector("someone-else")}
-            />
-            Someone else
-          </label>
-        </div>
-        {orderingFor === "myself" ? (
-          <div className="ck-menu-collector-details" aria-live="polite">
-            {profileLoading ? (
-              <p>Loading registered details…</p>
-            ) : pickupName && pickupPhone ? (
-              <>
-                <p><span>Full name</span><strong>{pickupName}</strong></p>
-                <p><span>Mobile number</span><strong>{pickupPhone}</strong></p>
-                {profileError ? <p className="ck-menu-collector-error" role="alert">{profileError}</p> : null}
-              </>
-            ) : (
-              <p role={profileError ? "alert" : undefined}>
-                {profileError || "Sign in or choose Someone else to enter collector details."}
-              </p>
-            )}
-          </div>
-        ) : null}
-        {orderingFor === "someone-else" ? (
-          <div className="ck-menu-collector-fields">
-            <label>
-              Full name
-              <input
-                autoComplete="name"
-                value={someoneElseName}
-                onChange={(event) => {
-                  setSomeoneElseName(event.target.value);
-                  setPickupName(event.target.value);
-                }}
-              />
-            </label>
-            <label>
-              Mobile number
-              <input
-                type="tel"
-                autoComplete="tel"
-                value={someoneElsePhone}
-                onChange={(event) => {
-                  setSomeoneElsePhone(event.target.value);
-                  setPickupPhone(event.target.value);
-                }}
-              />
-            </label>
-            <label>
-              Bus number
-              <input value={busNumber} onChange={(event) => setBusNumber(event.target.value)} />
-            </label>
-            <label>
-              Seat number
-              <input value={seatNumber} onChange={(event) => setSeatNumber(event.target.value)} />
-            </label>
-          </div>
-        ) : null}
-      </section>
-    );
-  }
 
   const meals = useMemo(() => {
     const needle = query.trim().toLowerCase();
@@ -2696,8 +2845,6 @@ function KitchenMenu({
           <PencilIcon />
         </button>
       </div>
-
-      {renderMenuCollector("menu-ordering-for-mobile", "ck-menu-collector-mobile-title", true)}
 
       <div className="ck-note">
         <span>
@@ -2850,9 +2997,6 @@ function KitchenMenu({
               Need pickup help?
             </button>
           </aside>
-          {bag.length > 0
-            ? renderMenuCollector("menu-ordering-for", "ck-menu-collector-title")
-            : null}
           <p className="ck-bag-one">
             <StoreIcon />
             <span>
@@ -3297,7 +3441,7 @@ function ReviewOrderPage({
 }
 
 function validateDesktopConfirmPickup(input: {
-  orderingFor: "myself" | "someone-else" | null;
+  orderingFor: CollectorOrderingFor | null;
   collectorName: string;
   collectorPhone: string;
   pickupStopName: string;
@@ -3310,7 +3454,7 @@ function validateDesktopConfirmPickup(input: {
   pickupConfirmed: boolean;
 }): string | null {
   if (!input.orderingFor) {
-    return "Please choose whether you are ordering for yourself or someone else.";
+    return MISSING_COLLECTOR_HOME_MESSAGE;
   }
   if (!input.collectorName.trim() || !input.collectorPhone.trim()) {
     return "Please confirm collector name and mobile number before placing your order.";
@@ -3376,8 +3520,8 @@ function ConfirmPickupPage({
   setPickupName: (name: string) => void;
   pickupPhone: string;
   setPickupPhone: (phone: string) => void;
-  orderingFor: "myself" | "someone-else" | null;
-  setOrderingFor: (value: "myself" | "someone-else" | null) => void;
+  orderingFor: CollectorOrderingFor | null;
+  setOrderingFor: (value: CollectorOrderingFor | null) => void;
   someoneElseName: string;
   setSomeoneElseName: (name: string) => void;
   someoneElsePhone: string;
@@ -3446,7 +3590,7 @@ function ConfirmPickupPage({
     };
   }, [orderingFor, setPickupName, setPickupPhone]);
 
-  function selectOrderingFor(next: "myself" | "someone-else") {
+  function selectOrderingFor(next: CollectorOrderingFor) {
     if (orderingFor === "someone-else" && next === "myself") {
       setSomeoneElseName(pickupName);
       setSomeoneElsePhone(pickupPhone);
@@ -7282,7 +7426,8 @@ async function clearCustomerSessionOnLogout(): Promise<void> {
   try {
     await logoutAccount();
   } catch (error) {
-    if (!(error instanceof ApiError && error.status === 401 && !hasAuthSession())) {
+    // Session already gone on the server/client — still clear local storage below.
+    if (!(error instanceof ApiError && error.status === 401)) {
       throw error;
     }
   }
@@ -10093,7 +10238,7 @@ function LogoutPage() {
     setLogoutError("");
     try {
       await clearCustomerSessionOnLogout();
-      navigate(PATHS.home);
+      navigate(PATHS.login, { replace: true });
     } catch (error) {
       setLogoutError(
         error instanceof Error

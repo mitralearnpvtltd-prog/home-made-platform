@@ -1,8 +1,11 @@
 import { groceryImages } from "./assets/grocery";
 import type { Meal } from "./cookData";
 
-/** Virtual kitchen id used so grocery lines reuse the existing guest/meal bag cart. */
-export const GROCERY_KITCHEN_ID = "aahaa-grocery";
+/**
+ * Fixed grocery kitchen id (matches apps/api seed migration).
+ * Used so grocery lines reuse the existing guest/server Meal Bag cart.
+ */
+export const GROCERY_KITCHEN_ID = "b0eebc99-9c0b-4ef8-bb6d-6bb9bd380b99";
 
 /**
  * Suggested pack sizes and prices (INR) for Mitra approval before launch.

@@ -6,6 +6,7 @@ import { AppModule } from './app.module';
 import { HttpExceptionFilter } from './common/filters/http-exception.filter';
 import { getLoadedApiEnvPath, loadApiEnvFile } from './config/load-api-env';
 
+// Local .env may override shell env; on Vercel, platform env always wins.
 loadApiEnvFile({ override: true });
 
 async function bootstrap() {

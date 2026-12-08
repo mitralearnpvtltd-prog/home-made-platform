@@ -6,6 +6,13 @@ import {
   setAuthSession,
   type AuthSession,
 } from "./authSession";
+import {
+  normalizeLogoutResponse,
+  parseSuccessfulApiBody,
+  type LogoutResponse,
+} from "./apiSuccessBody";
+
+export type { LogoutResponse } from "./apiSuccessBody";
 
 export type HealthResponse = {
   status: string;
@@ -159,19 +166,19 @@ export async function apiRequest<T>(
     throw new ApiError(message, response.status, details);
   }
 
-  if (response.status === 204) {
-    return undefined as T;
-  }
-
-  const contentType = response.headers.get("content-type") ?? "";
-  if (!contentType.includes("application/json")) {
+  const contentType = response.headers.get("content-type");
+  const rawBody = await response.text();
+  try {
+    return parseSuccessfulApiBody<T>(response.status, contentType, rawBody) as T;
+  } catch (error) {
     throw new ApiError(
-      `Expected JSON response but received "${contentType || "unknown"}"`,
+      error instanceof Error
+        ? error.message
+        : "Expected JSON response but received invalid JSON",
       response.status,
+      rawBody,
     );
   }
-
-  return (await response.json()) as T;
 }
 
 function refreshAuthSession(): Promise<string | null> {
@@ -421,11 +428,13 @@ export function loginAdminAccount(body: {
   });
 }
 
-export function logoutAccount(): Promise<void> {
-  return apiRequest<void>("/auth/logout", {
+export async function logoutAccount(): Promise<LogoutResponse> {
+  const result = await apiRequest<LogoutResponse | void>("/auth/logout", {
     method: "POST",
     auth: true,
   });
+  // Accept explicit JSON { ok: true } or an empty 2xx body from older deployments.
+  return normalizeLogoutResponse(result);
 }
 
 export function getMyProfile(signal?: AbortSignal): Promise<AuthProfile> {

@@ -96,11 +96,14 @@ export class AuthController {
 
   @Post('logout')
   @UseGuards(AuthGuard)
-  logout(@Req() request: AuthedRequest) {
-    return this.authService.logout(
+  async logout(@Req() request: AuthedRequest): Promise<{ ok: true }> {
+    await this.authService.logout(
       request.authUser!.accessToken,
       request.authUser!.id,
     );
+    // Explicit JSON body: empty Nest POST responses have no Content-Type and
+    // break the web client's JSON response parser ("Expected JSON... unknown").
+    return { ok: true };
   }
 
   @Get('me')

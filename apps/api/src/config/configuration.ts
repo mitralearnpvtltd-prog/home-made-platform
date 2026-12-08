@@ -35,7 +35,8 @@ export type AppConfig = {
 
 export const DEFAULT_CUSTOMER_TERMS_VERSION = 'customer_terms_v1';
 
-function splitOrigins(value: string | undefined): string[] {
+/** Parse CORS_ORIGINS as a comma-separated list (whitespace trimmed). */
+export function splitOrigins(value: string | undefined): string[] {
   if (!value?.trim()) {
     return ['http://localhost:5173', 'http://localhost:5174'];
   }
@@ -52,7 +53,7 @@ function splitPermissionCodes(value: string | undefined): string[] {
 }
 
 export default (): AppConfig => {
-  // Match scripts/check-cashfree-auth.mjs: file credentials must win over stale process.env.
+  // Local: apps/api/.env may override stale shell env. Vercel: never override platform env.
   loadApiEnvFile({ override: true });
 
   return {

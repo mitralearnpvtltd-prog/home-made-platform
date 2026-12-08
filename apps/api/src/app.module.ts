@@ -24,7 +24,7 @@ import { SmsModule } from './sms/sms.module';
 import { SupabaseModule } from './supabase/supabase.module';
 
 
-// Apply apps/api/.env before ConfigModule merges process.env over the file.
+// Apply apps/api/.env before ConfigModule. On Vercel, existing platform env is preserved.
 loadApiEnvFile({ override: true });
 
 @Module({
