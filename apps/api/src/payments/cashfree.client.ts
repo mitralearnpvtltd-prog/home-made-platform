@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   Injectable,
   Logger,
   ServiceUnavailableException,
@@ -99,6 +100,8 @@ export class CashfreeClient {
   /**
    * Cashfree/CloudFront WAF returns HTTP 403 HTML for loopback return_url values
    * (http://localhost, 127.0.0.1). The auth script succeeds because it omits return_url.
+   * Production must always send a public https return_url or the APK/WebView stays
+   * on Cashfree's default success page after payment.
    */
   private isLoopbackReturnUrl(returnUrl: string): boolean {
     try {
@@ -132,8 +135,21 @@ export class CashfreeClient {
       if (input.returnUrl && !this.isLoopbackReturnUrl(input.returnUrl)) {
         body.order_meta = { return_url: input.returnUrl };
       } else if (input.returnUrl) {
+        const productionRuntime =
+          String(process.env.NODE_ENV ?? '').toLowerCase() === 'production' ||
+          Boolean(String(process.env.VERCEL ?? process.env.VERCEL_ENV ?? '').trim());
+        if (productionRuntime) {
+          throw new BadRequestException(
+            'Cashfree return_url cannot use localhost/127.0.0.1 in production. Set CASHFREE_FRONTEND_BASE_URL to https://home-made-platform.vercel.app',
+          );
+        }
+        // Local/dev only — Cashfree WAF blocks loopback return_url values.
         this.logger.warn(
           'Omitting Cashfree order_meta.return_url because loopback hosts are blocked by Cashfree WAF (use a public https frontend URL for redirect-after-pay).',
+        );
+      } else {
+        this.logger.error(
+          'Cashfree createOrder called without return_url — customer will remain on Cashfree success page.',
         );
       }
 
@@ -173,7 +189,10 @@ export class CashfreeClient {
           typeof data.order_currency === 'string' ? data.order_currency : null,
       };
     } catch (error) {
-      if (error instanceof ServiceUnavailableException) {
+      if (
+        error instanceof ServiceUnavailableException ||
+        error instanceof BadRequestException
+      ) {
         throw error;
       }
       this.logCashfreeFailure('create order', input.orderId, error);

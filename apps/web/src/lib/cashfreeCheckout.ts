@@ -44,3 +44,6 @@ export async function openCashfreeHostedCheckout(input: {
 
   return mapCashfreePayResult(result);
 }
+
+/** Test helper — keep pay-outcome mapping covered without loading Cashfree JS. */
+export const mapCashfreePayResultForTest = mapCashfreePayResult;

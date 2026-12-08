@@ -98,6 +98,14 @@ import {
 } from "./lib/activeOrder";
 import { openCashfreeHostedCheckout } from "./lib/cashfreeCheckout";
 import {
+  canCompleteInvoiceGeneration,
+  initialPaymentReturnPhase,
+  mapVerifiedPaymentStatus,
+  paymentReturnLoadingCopy,
+  shouldRetryPaymentVerification,
+  type PaymentReturnPhase,
+} from "./lib/paymentReturnFlow";
+import {
   canRetryPayment,
   isPaymentPaid,
   paymentStatusLabel,
@@ -1320,6 +1328,8 @@ export function CookPages({ path }: { path: string }) {
                 order={activeOrder}
                 bag={bag}
                 onComplete={(orderId) => navigate(withOrderId(routes.orderSummary, orderId))}
+                onRetryPayment={() => void placeOrderFromCheckout()}
+                retrying={placingOrder}
               />
             )
           ) : invoicePage ? (
@@ -1336,6 +1346,8 @@ export function CookPages({ path }: { path: string }) {
                 order={activeOrder}
                 bag={bag}
                 onComplete={(orderId) => navigate(withOrderId(routes.orderSummary, orderId))}
+                onRetryPayment={() => void placeOrderFromCheckout()}
+                retrying={placingOrder}
               />
             )
           ) : orderSummaryPage ? (
@@ -4366,117 +4378,60 @@ function PaymentReturnPage({
 }) {
   const { routes } = useKitchenFlow();
   const orderId = order?.id ?? orderIdFromLocationSearch() ?? readActiveOrderId();
-  const [status, setStatus] = useState<"checking" | "paid" | "pending" | "failed" | "refunded">(
+  const [phase, setPhase] = useState<PaymentReturnPhase>(() =>
     order?.paymentStatus === "paid"
       ? "paid"
       : order?.paymentStatus === "failed"
         ? "failed"
         : order?.paymentStatus === "refunded"
           ? "refunded"
-          : "checking",
+          : initialPaymentReturnPhase(),
   );
-  const [message, setMessage] = useState("Verifying your payment with Cashfree…");
+  const [message, setMessage] = useState(() => paymentReturnLoadingCopy(initialPaymentReturnPhase()));
   const [verifiedOrder, setVerifiedOrder] = useState<Order | null>(order);
 
   useEffect(() => {
     if (!orderId || !hasAuthSession()) {
-      setStatus("failed");
+      setPhase("failed");
       setMessage("Sign in again to verify this payment.");
       return;
     }
 
     writeActiveOrderId(orderId);
 
-    // Mobile: leave Cashfree return immediately — payment-status verifies + prints.
-    const isMobile =
-      typeof window !== "undefined" &&
-      window.matchMedia("(max-width: 767px)").matches;
-    if (isMobile) {
-      void verifyCashfreePayment(orderId).catch(() => undefined);
-      navigate(withOrderId(routes.paymentStatus, orderId), { replace: true });
-      return;
-    }
+    // Never leave the customer on Cashfree or a blank return page: jump straight
+    // into the invoice-loading experience, then verify in the background.
+    setPhase("loading");
+    setMessage(paymentReturnLoadingCopy("loading"));
+    void verifyCashfreePayment(orderId).catch(() => undefined);
+    navigate(withOrderId(postPaymentPreparingRoute(routes), orderId), { replace: true });
 
     let cancelled = false;
-    void (async () => {
-      try {
-        const result = await verifyCashfreePayment(orderId);
-        if (cancelled) return;
-
-        const verifyPaid =
-          result.paymentStatus === "paid" ||
-          result.alreadyPaid ||
-          result.verified;
-
-        // Navigate as soon as verify says paid; refresh order details in background.
-        if (verifyPaid) {
-          setStatus("paid");
-          setMessage(paymentStatusSummary("paid"));
-          navigate(withOrderId(postPaymentPreparingRoute(routes), orderId), {
-            replace: true,
-          });
-          void getOrder(orderId)
-            .then((refreshed) => {
-              if (cancelled) return;
-              setVerifiedOrder(refreshed);
-              onOrderUpdated?.(refreshed);
-            })
-            .catch(() => undefined);
-          return;
-        }
-
-        const refreshed = await getOrder(orderId);
+    void getOrder(orderId)
+      .then((refreshed) => {
         if (cancelled) return;
         setVerifiedOrder(refreshed);
         onOrderUpdated?.(refreshed);
-        const nextStatus = refreshed.paymentStatus || result.paymentStatus;
-        if (nextStatus === "paid") {
-          setStatus("paid");
-          setMessage(paymentStatusSummary("paid"));
-          navigate(withOrderId(postPaymentPreparingRoute(routes), orderId), {
-            replace: true,
-          });
-          return;
-        }
-        if (nextStatus === "refunded") {
-          setStatus("refunded");
-          setMessage(paymentStatusSummary("refunded"));
-          return;
-        }
-        if (nextStatus === "failed") {
-          setStatus("failed");
-          setMessage(paymentStatusSummary("failed"));
-          return;
-        }
-        setStatus("pending");
-        setMessage(paymentStatusSummary("pending"));
-      } catch (error) {
-        if (cancelled) return;
-        setStatus("failed");
-        setMessage(
-          error instanceof Error
-            ? error.message
-            : "Could not verify payment yet. Please retry or check My Orders.",
-        );
-      }
-    })();
+      })
+      .catch(() => undefined);
 
     return () => {
       cancelled = true;
     };
   }, [orderId, routes, onOrderUpdated]);
 
+  // Fallback UI if navigation is blocked (should be rare). Keeps failed/pending recovery.
   return (
     <main className="ck-main ck-checkout-main">
       <CheckoutBreadcrumbs current="Payment result" backTo={routes.paymentMethod} backLabel="Back to payment" />
       <div className="ck-checkout-title-row">
         <div>
           <h1>
-            {status === "paid"
+            {phase === "paid"
               ? "Payment successful"
-              : status === "pending" || status === "checking"
-                ? "Checking payment"
-                : status === "refunded"
+              : phase === "pending" || phase === "loading" || phase === "verifying"
+                ? "Generating your invoice..."
+                : phase === "refunded"
                   ? "Payment refunded"
                   : "Payment not completed"}
           </h1>
@@ -4487,20 +4442,11 @@ function PaymentReturnPage({
         <h2><BagIcon /> <span>Order {verifiedOrder?.orderNumber ? `#${verifiedOrder.orderNumber}` : ""}</span></h2>
         <p className="ck-bill-after">
           Amount: {formatCheckoutMoney(verifiedOrder?.total ?? order?.total ?? 0)} · Status:{" "}
-          <strong>{paymentStatusLabel(verifiedOrder?.paymentStatus ?? order?.paymentStatus ?? status)}</strong>
+          <strong>{paymentStatusLabel(verifiedOrder?.paymentStatus ?? order?.paymentStatus ?? phase)}</strong>
         </p>
         {retryError ? <p className="ck-place-order-error" role="alert">{retryError}</p> : null}
         <div style={{ display: "flex", flexDirection: "column", gap: 10, marginTop: 14 }}>
-          {status === "paid" && orderId ? (
-            <button
-              className="ck-checkout-primary-button"
-              type="button"
-              onClick={() => navigate(withOrderId(postPaymentPreparingRoute(routes), orderId))}
-            >
-              Continue to invoice <ArrowIcon />
-            </button>
-          ) : null}
-          {(status === "failed" || status === "pending") && orderId ? (
+          {(phase === "failed" || phase === "pending" || phase === "cancelled") && orderId ? (
             <button
               className="ck-checkout-primary-button"
               type="button"
@@ -4532,26 +4478,35 @@ function PreparingInvoicePage({
   order,
   bag,
   onComplete,
+  onRetryPayment,
+  retrying = false,
 }: {
   order: Order | null;
   bag: BagLine[];
   onComplete: (orderId: string) => void;
+  onRetryPayment?: () => void;
+  retrying?: boolean;
 }) {
   const orderId = order?.id ?? orderIdFromLocationSearch() ?? readActiveOrderId();
-  const isPaid = (order?.paymentStatus ?? "pending") === "paid";
+  const [liveOrder, setLiveOrder] = useState<Order | null>(order);
+  const [phase, setPhase] = useState<PaymentReturnPhase>(() =>
+    order?.paymentStatus === "paid" ? "paid" : initialPaymentReturnPhase(),
+  );
   const [printing, setPrinting] = useState(false);
   const [printDone, setPrintDone] = useState(false);
   const [feedHeightPx, setFeedHeightPx] = useState(0);
   const paperRef = useRef<HTMLElement | null>(null);
   const feedRef = useRef<HTMLDivElement | null>(null);
+  const printStartedRef = useRef(false);
 
-  const lines = order
-    ? order.items.map((item) => ({
+  const receiptOrder = liveOrder ?? order;
+  const lines = receiptOrder
+    ? receiptOrder.items.map((item) => ({
         key: item.id,
         name: item.dishName,
         qty: item.quantity,
         lineTotal: item.lineTotal,
-        photo: orderMealPhoto(item.dishCode, order.kitchenId, (item as { imageUrl?: string | null; photoUrl?: string | null }).imageUrl ?? (item as { imageUrl?: string | null; photoUrl?: string | null }).photoUrl ?? null),
+        photo: orderMealPhoto(item.dishCode, receiptOrder.kitchenId, (item as { imageUrl?: string | null; photoUrl?: string | null }).imageUrl ?? (item as { imageUrl?: string | null; photoUrl?: string | null }).photoUrl ?? null),
         pack: `${item.quantity} serving${item.quantity === 1 ? "" : "s"}`,
       }))
     : bag.map(({ meal, qty }) => ({
@@ -4562,14 +4517,103 @@ function PreparingInvoicePage({
         photo: meal.photo,
         pack: meal.pack ?? `${qty} serving${qty === 1 ? "" : "s"}`,
       }));
-  const subtotal = order?.subtotal ?? bag.reduce((sum, line) => sum + line.meal.price * line.qty, 0);
-  const gst = order?.taxAmount ?? checkoutGstFromSubtotal(subtotal);
-  const total = order?.total ?? checkoutTotalFromSubtotal(subtotal);
-  const orderNumber = order?.orderNumber ? `#${order.orderNumber}` : "Saving…";
+  const subtotal = receiptOrder?.subtotal ?? bag.reduce((sum, line) => sum + line.meal.price * line.qty, 0);
+  const gst = receiptOrder?.taxAmount ?? checkoutGstFromSubtotal(subtotal);
+  const total = receiptOrder?.total ?? checkoutTotalFromSubtotal(subtotal);
+  const orderNumber = receiptOrder?.orderNumber ? `#${receiptOrder.orderNumber}` : "Saving…";
 
   useEffect(() => {
-    if (!orderId || !isPaid) return;
+    setLiveOrder(order);
+  }, [order]);
 
+  useEffect(() => {
+    if (!orderId || !hasAuthSession()) {
+      setPhase("failed");
+      return;
+    }
+
+    let cancelled = false;
+    let attempts = 0;
+    let pollTimer: number | null = null;
+    writeActiveOrderId(orderId);
+    setPhase((current) => (current === "paid" ? current : "verifying"));
+
+    const settlePaid = (paidOrder: Order) => {
+      if (cancelled) return;
+      setLiveOrder(paidOrder);
+      setPhase("paid");
+    };
+
+    const poll = async () => {
+      if (cancelled || printStartedRef.current) return;
+      attempts += 1;
+      try {
+        const verifyPromise = verifyCashfreePayment(orderId).catch(() => null);
+        let refreshed = await getOrder(orderId);
+        if (cancelled) return;
+
+        if (refreshed.paymentStatus !== "paid") {
+          const result = await verifyPromise;
+          if (cancelled) return;
+          if (result) {
+            const mapped = mapVerifiedPaymentStatus(result);
+            if (mapped === "failed" || mapped === "cancelled" || mapped === "refunded") {
+              setPhase(mapped);
+              refreshed = await getOrder(orderId).catch(() => refreshed);
+              setLiveOrder(refreshed);
+              return;
+            }
+          }
+          refreshed = await getOrder(orderId);
+          if (cancelled) return;
+        }
+
+        setLiveOrder(refreshed);
+        if (refreshed.paymentStatus === "paid") {
+          settlePaid(refreshed);
+          return;
+        }
+
+        const nextPhase = mapVerifiedPaymentStatus({
+          paymentStatus: refreshed.paymentStatus,
+        });
+        setPhase(nextPhase);
+        if (!shouldRetryPaymentVerification(nextPhase) || attempts >= 40) {
+          if (nextPhase === "pending" || shouldRetryPaymentVerification(nextPhase)) {
+            setPhase("pending");
+          }
+          return;
+        }
+      } catch {
+        /* keep polling while Cashfree/webhook settle */
+      }
+
+      if (cancelled || printStartedRef.current) return;
+      if (attempts >= 40) {
+        setPhase((current) => (canCompleteInvoiceGeneration(current) ? current : "pending"));
+        return;
+      }
+      pollTimer = window.setTimeout(() => {
+        void poll();
+      }, 700);
+    };
+
+    if (order?.paymentStatus === "paid") {
+      settlePaid(order);
+    } else {
+      void poll();
+    }
+
+    return () => {
+      cancelled = true;
+      if (pollTimer !== null) window.clearTimeout(pollTimer);
+    };
+  }, [orderId, order?.paymentStatus]);
+
+  useEffect(() => {
+    if (!orderId || !canCompleteInvoiceGeneration(phase) || printStartedRef.current) return;
+
+    printStartedRef.current = true;
     const reduceMotion =
       typeof window !== "undefined" &&
       window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -4625,17 +4669,18 @@ function PreparingInvoicePage({
       window.clearTimeout(navTimer);
       feedAnimation?.cancel();
     };
-  }, [onComplete, orderId, isPaid, lines.length, orderNumber, subtotal, gst, total]);
+  }, [onComplete, orderId, phase, lines.length, orderNumber, subtotal, gst, total]);
+
+  const statusCopy = paymentReturnLoadingCopy(phase);
+  const showRetry =
+    Boolean(onRetryPayment) &&
+    (phase === "failed" || phase === "cancelled" || phase === "pending");
 
   return (
     <main className="ck-main ck-invoice-main">
       <header className="ck-invoice-heading">
         <h1>Preparing your invoice</h1>
-        <p>
-          {order
-            ? paymentStatusSummary(order.paymentStatus)
-            : "Please wait while we load your order details."}
-        </p>
+        <p>{statusCopy}</p>
       </header>
       <section className="ck-invoice-card" aria-live="polite">
         <div className={`ck-invoice-printer${printing ? " is-printing" : ""}${printDone ? " is-printed" : ""}`}>
@@ -4674,7 +4719,7 @@ function PreparingInvoicePage({
               </div>
               <p className="ck-invoice-total"><strong>Total</strong><strong>{formatCheckoutMoney(total)}</strong></p>
               <p className="ck-invoice-payment-status">
-                Payment status: <strong>{paymentStatusLabel(order?.paymentStatus)}</strong>
+                Payment status: <strong>{paymentStatusLabel(receiptOrder?.paymentStatus ?? phase)}</strong>
               </p>
             </article>
           </div>
@@ -4682,15 +4727,42 @@ function PreparingInvoicePage({
         <div className="ck-invoice-generating">
           <span className="ck-invoice-spinner" />
           <span>
-            <strong>{printDone ? "Invoice ready" : "Generating bill..."}</strong>
-            <small>{printDone ? "Opening your order summary…" : "This may take a few seconds."}</small>
+            <strong>
+              {printDone
+                ? "Invoice ready"
+                : phase === "paid"
+                  ? "Generating bill..."
+                  : "Generating your invoice..."}
+            </strong>
+            <small>
+              {printDone
+                ? "Opening your order summary…"
+                : phase === "pending"
+                  ? "Waiting for Cashfree confirmation…"
+                  : "This may take a few seconds."}
+            </small>
           </span>
         </div>
+        {showRetry ? (
+          <div style={{ display: "grid", gap: 8, marginTop: 12 }}>
+            <button
+              className="ck-checkout-primary-button"
+              type="button"
+              disabled={retrying}
+              onClick={onRetryPayment}
+            >
+              {retrying ? "Starting checkout…" : "Retry payment"}
+            </button>
+            <button type="button" className="ck-checkout-help" onClick={() => navigate(PATHS.myOrders)}>
+              Go to My Orders
+            </button>
+          </div>
+        ) : null}
       </section>
       <ol className="ck-invoice-progress" aria-label="Order progress">
         <li className="is-complete"><span><CheckIcon /></span><strong>Order placed</strong><small>Just now</small></li>
-        <li className="is-current"><span><NoteIcon /></span><strong>Generating invoice</strong><small>Just a moment...</small></li>
-        <li><span><BoxIcon /></span><strong>Confirming order</strong><small>—</small></li>
+        <li className={printDone ? "is-complete" : "is-current"}><span><NoteIcon /></span><strong>Generating invoice</strong><small>{printDone ? "Just now" : "Just a moment..."}</small></li>
+        <li className={printDone ? "is-complete" : undefined}><span><BoxIcon /></span><strong>Confirming order</strong><small>{printDone ? "Just now" : "—"}</small></li>
         <li><span><DeliveryIcon /></span><strong>Ready for pickup</strong><small>—</small></li>
       </ol>
       <p className="ck-invoice-warning"><AlertIcon /><span><strong>Please don't refresh or close this page.</strong><small>We're finalizing your invoice and order details.</small></span></p>

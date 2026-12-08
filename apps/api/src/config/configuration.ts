@@ -1,3 +1,4 @@
+import { resolveCashfreeFrontendBaseUrl } from '../payments/cashfree-return-url';
 import { loadApiEnvFile } from './load-api-env';
 
 export type AppConfig = {
@@ -82,10 +83,13 @@ export default (): AppConfig => {
         process.env.CASHFREE_SECRET_KEY ??
         '',
       env: (process.env.CASHFREE_ENV ?? 'SANDBOX').toUpperCase(),
-      frontendBaseUrl:
-        process.env.CASHFREE_FRONTEND_BASE_URL ??
-        process.env.FRONTEND_BASE_URL ??
-        'http://localhost:5173',
+      frontendBaseUrl: resolveCashfreeFrontendBaseUrl({
+        configuredBaseUrl:
+          process.env.CASHFREE_FRONTEND_BASE_URL ??
+          process.env.FRONTEND_BASE_URL,
+        nodeEnv: process.env.NODE_ENV,
+        vercelEnv: process.env.VERCEL ?? process.env.VERCEL_ENV,
+      }),
     },
     aquasms: (() => {
       const username = (process.env.AQUASMS_USERNAME ?? '').trim();

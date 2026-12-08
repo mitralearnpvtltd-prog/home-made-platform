@@ -15,6 +15,10 @@ import { createHash } from 'crypto';
 import { SUPABASE_ADMIN_CLIENT } from '../supabase/supabase.constants';
 import type { PaymentStatus } from '../orders/orders.types';
 import { CashfreeClient } from './cashfree.client';
+import {
+  buildCashfreeReturnUrl,
+  resolveCashfreeFrontendBaseUrl,
+} from './cashfree-return-url';
 import type {
   OrderPaymentRow,
   PaymentSessionResponse,
@@ -517,12 +521,16 @@ export class PaymentsService {
   }
 
   private buildReturnUrl(kitchenId: string, orderId: string): string {
-    const base =
-      this.configService.get<string>('cashfree.frontendBaseUrl')?.replace(
-        /\/$/,
-        '',
-      ) ?? 'http://localhost:5173';
-    return `${base}/cooks/${kitchenId}/payment-return?orderId=${encodeURIComponent(orderId)}`;
+    const base = resolveCashfreeFrontendBaseUrl({
+      configuredBaseUrl: this.configService.get<string>('cashfree.frontendBaseUrl'),
+      nodeEnv: process.env.NODE_ENV,
+      vercelEnv: process.env.VERCEL ?? process.env.VERCEL_ENV,
+    });
+    return buildCashfreeReturnUrl({
+      frontendBaseUrl: base,
+      kitchenId,
+      orderId,
+    });
   }
 
   private toCustomerId(userId: string): string {
