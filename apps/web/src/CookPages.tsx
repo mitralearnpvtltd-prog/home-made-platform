@@ -4486,8 +4486,8 @@ function PaymentReturnPage({
   );
 }
 
-/** Pause 1s, then constant-speed paper feed; order summary only after the bill is fully out. */
-const INVOICE_PRINT_DELAY_MS = 1000;
+/** Start the paper feed once paid; order summary waits until the bill is fully out. */
+const INVOICE_PRINT_DELAY_MS = 0;
 const INVOICE_PRINT_MS = 8200;
 const INVOICE_HOLD_AFTER_PRINT_MS = 500;
 
