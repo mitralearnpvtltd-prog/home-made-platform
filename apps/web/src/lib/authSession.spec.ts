@@ -2,8 +2,6 @@ import {
   clearAuthSessionAndWait,
   getAccessToken,
   getRefreshToken,
-  getRefreshTokenLengthCategory,
-  getRefreshTokenState,
   hasAuthSession,
   logMobileAuthDiagnostic,
   MOBILE_SESSION_RESTORED_EVENT,
@@ -45,7 +43,6 @@ describe("customer token session storage", () => {
 
   it("persists the returned customer access and refresh tokens", async () => {
     const values = installStorage();
-    const refreshToken = "r".repeat(20);
 
     await persistAuth({
       profile: {
@@ -57,7 +54,7 @@ describe("customer token session storage", () => {
       },
       session: {
         accessToken: "customer-access",
-        refreshToken,
+        refreshToken: "customer-refresh",
         expiresIn: 3600,
         expiresAt: null,
         tokenType: "bearer",
@@ -66,16 +63,16 @@ describe("customer token session storage", () => {
 
     expect(hasAuthSession()).toBe(true);
     expect(getAccessToken()).toBe("customer-access");
-    expect(getRefreshToken()).toBe(refreshToken);
+    expect(getRefreshToken()).toBe("customer-refresh");
     expect(values.get("aahaa.auth.accessToken")).toBe("customer-access");
-    expect(values.get("aahaa.auth.refreshToken")).toBe(refreshToken);
+    expect(values.get("aahaa.auth.refreshToken")).toBe("customer-refresh");
   });
 
   it("clears stored customer tokens on sign-out", async () => {
     const values = installStorage();
     await setAuthSession({
       accessToken: "customer-access",
-      refreshToken: "customer-refresh-token",
+      refreshToken: "customer-refresh",
       expiresIn: 3600,
       expiresAt: null,
       tokenType: "bearer",
@@ -86,100 +83,6 @@ describe("customer token session storage", () => {
     expect(hasAuthSession()).toBe(false);
     expect(values.has("aahaa.auth.accessToken")).toBe(false);
     expect(values.has("aahaa.auth.refreshToken")).toBe(false);
-  });
-
-  it.each([
-    [undefined, "missing"],
-    [null, "missing"],
-    ["", "missing"],
-    ["short", "1-19"],
-    ["r".repeat(19), "1-19"],
-    ["r".repeat(20), "20+"],
-    ["r".repeat(64), "20+"],
-  ])("categorizes refresh-token length safely", (token, category) => {
-    expect(getRefreshTokenLengthCategory(token)).toBe(category);
-  });
-
-  it.each([undefined, "short"])(
-    "rejects a missing or short refresh token before persistence",
-    async (refreshToken) => {
-      const values = installStorage();
-      const session = {
-        accessToken: "customer-access",
-        ...(refreshToken === undefined ? {} : { refreshToken }),
-        expiresIn: 3600,
-        expiresAt: null,
-        tokenType: "bearer",
-      } as Parameters<typeof setAuthSession>[0];
-
-      await expect(setAuthSession(session)).rejects.toThrow(
-        "invalid refresh token",
-      );
-      expect(values.has("aahaa.auth.accessToken")).toBe(false);
-      expect(values.has("aahaa.auth.refreshToken")).toBe(false);
-    },
-  );
-
-  it.each(["r".repeat(20), "a-valid-long-refresh-token"])(
-    "persists a valid refresh token",
-    async (refreshToken) => {
-      const values = installStorage();
-
-      await setAuthSession({
-        accessToken: "customer-access",
-        refreshToken,
-        expiresIn: 3600,
-        expiresAt: null,
-        tokenType: "bearer",
-      });
-
-      expect(values.get("aahaa.auth.refreshToken")).toBe(refreshToken);
-    },
-  );
-
-  it("does not replace a valid mobile session with a short session", async () => {
-    const currentSession = {
-      accessToken: "current-access",
-      refreshToken: "current-refresh-token",
-    };
-    const persistSecureSession = jest.fn().mockResolvedValue(undefined);
-    Object.defineProperty(globalThis, "window", {
-      configurable: true,
-      value: {
-        location: { search: "?aahaa_mobile=1" },
-        __AAHAA_SECURE_STORAGE_NONCE: "bridge-nonce",
-        __AAHAA_SECURE_SESSION: currentSession,
-        AahaaSecureStorage: { postMessage: jest.fn() },
-        __AAHAA_PERSIST_SECURE_SESSION: persistSecureSession,
-      },
-    });
-
-    await expect(
-      setAuthSession({
-        accessToken: "older-access",
-        refreshToken: "short",
-        expiresIn: 3600,
-        expiresAt: null,
-        tokenType: "bearer",
-      }),
-    ).rejects.toThrow("invalid refresh token");
-
-    expect(
-      (window as Window & { __AAHAA_SECURE_SESSION?: unknown })
-        .__AAHAA_SECURE_SESSION,
-    ).toEqual(currentSession);
-    expect(persistSecureSession).not.toHaveBeenCalled();
-  });
-
-  it("filters short saved tokens and retains their safe length category", () => {
-    const values = installStorage();
-    values.set("aahaa.auth.refreshToken", "short");
-
-    expect(getRefreshTokenState()).toEqual({
-      refreshToken: null,
-      tokenLengthCategory: "1-19",
-    });
-    expect(getRefreshToken()).toBeNull();
   });
 
   it("waits for Android's secure session restoration signal", async () => {
@@ -229,32 +132,6 @@ describe("customer token session storage", () => {
     });
   });
 
-  it("sends only a safe refresh-token length category in diagnostics", () => {
-    const postMessage = jest.fn();
-    Object.defineProperty(globalThis, "window", {
-      configurable: true,
-      value: {
-        location: { search: "?aahaa_mobile=1" },
-        __AAHAA_MOBILE_SECURE_STORAGE_ENABLED: true,
-        __AAHAA_SECURE_STORAGE_NONCE: "diagnostic-nonce",
-        AahaaSecureStorage: { postMessage },
-      },
-    });
-
-    logMobileAuthDiagnostic(
-      "web_refresh_request_token_length",
-      undefined,
-      "1-19",
-    );
-
-    expect(JSON.parse(postMessage.mock.calls[0][0])).toEqual({
-      nonce: "diagnostic-nonce",
-      action: "diagnostic",
-      event: "web_refresh_request_token_length",
-      tokenLengthCategory: "1-19",
-    });
-  });
-
   it("does not send diagnostic events outside the mobile app context", () => {
     const postMessage = jest.fn();
     Object.defineProperty(globalThis, "window", {
@@ -295,7 +172,7 @@ describe("customer token session storage", () => {
     let persisted = false;
     const storing = setAuthSession({
       accessToken: "mobile-access",
-      refreshToken: "mobile-refresh-token",
+      refreshToken: "mobile-refresh",
       expiresIn: 3600,
       expiresAt: null,
       tokenType: "bearer",
@@ -304,13 +181,13 @@ describe("customer token session storage", () => {
     });
 
     expect(getAccessToken()).toBe("mobile-access");
-    expect(getRefreshToken()).toBe("mobile-refresh-token");
+    expect(getRefreshToken()).toBe("mobile-refresh");
     expect(values.has("aahaa.auth.accessToken")).toBe(false);
     expect(values.has("aahaa.auth.refreshToken")).toBe(false);
     expect(persisted).toBe(false);
     expect(persistSecureSession).toHaveBeenCalledWith({
       accessToken: "mobile-access",
-      refreshToken: "mobile-refresh-token",
+      refreshToken: "mobile-refresh",
     });
     finishSecureWrite?.();
     await storing;
@@ -335,7 +212,7 @@ describe("customer token session storage", () => {
 
     await setAuthSession({
       accessToken: "legacy-mobile-access",
-      refreshToken: "legacy-mobile-refresh-token",
+      refreshToken: "legacy-mobile-refresh",
       expiresIn: 3600,
       expiresAt: null,
       tokenType: "bearer",
@@ -346,15 +223,9 @@ describe("customer token session storage", () => {
     expect(postMessage.mock.calls.map(([message]) => JSON.parse(message))).toEqual([
       {
         nonce: "older-bridge",
-        action: "diagnostic",
-        event: "web_auth_session_refresh_token_length",
-        tokenLengthCategory: "20+",
-      },
-      {
-        nonce: "older-bridge",
         action: "write",
         accessToken: "legacy-mobile-access",
-        refreshToken: "legacy-mobile-refresh-token",
+        refreshToken: "legacy-mobile-refresh",
       },
       {
         nonce: "older-bridge",

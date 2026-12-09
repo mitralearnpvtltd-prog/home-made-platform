@@ -7,8 +7,6 @@ export const MOBILE_APP_START_EVENT = "aahaa:mobile-startup";
 export const MOBILE_SESSION_RESTORED_EVENT = "aahaa:mobile-session-restored";
 export const AUTH_SESSION_EXPIRED_EVENT = "aahaa:auth-session-expired";
 
-export type RefreshTokenLengthCategory = "missing" | "1-19" | "20+";
-
 type StoredSessionTokens = Pick<AuthSession, "accessToken" | "refreshToken">;
 type MobileWindow = Window & {
   __AAHAA_MOBILE_SECURE_STORAGE_ENABLED?: boolean;
@@ -30,12 +28,8 @@ export type MobileAuthDiagnosticEvent =
   | "web_startup_profile_failed"
   | "web_startup_completed"
   | "web_session_expired"
-  | "web_stored_refresh_token_length"
-  | "web_auth_session_refresh_token_length"
   | "web_refresh_started"
   | "web_refresh_skipped_missing_token"
-  | "web_refresh_skipped_invalid_token"
-  | "web_refresh_request_token_length"
   | "web_refresh_http_response"
   | "web_refresh_succeeded"
   | "web_refresh_rejected"
@@ -56,7 +50,6 @@ function isMobileAppContext(): boolean {
 export function logMobileAuthDiagnostic(
   event: MobileAuthDiagnosticEvent,
   status?: number,
-  tokenLengthCategory?: RefreshTokenLengthCategory,
 ): void {
   if (!isMobileAppContext()) return;
 
@@ -69,7 +62,6 @@ export function logMobileAuthDiagnostic(
     action: "diagnostic";
     event: MobileAuthDiagnosticEvent;
     status?: number;
-    tokenLengthCategory?: RefreshTokenLengthCategory;
   } = {
     nonce,
     action: "diagnostic",
@@ -82,13 +74,6 @@ export function logMobileAuthDiagnostic(
     status <= 599
   ) {
     message.status = status;
-  }
-  if (
-    tokenLengthCategory === "missing" ||
-    tokenLengthCategory === "1-19" ||
-    tokenLengthCategory === "20+"
-  ) {
-    message.tokenLengthCategory = tokenLengthCategory;
   }
 
   try {
@@ -130,61 +115,18 @@ export function getAccessToken(): string | null {
   }
 }
 
-export function getRefreshTokenLengthCategory(
-  token: unknown,
-): RefreshTokenLengthCategory {
-  if (typeof token !== "string" || token.length === 0) return "missing";
-  return token.length < 20 ? "1-19" : "20+";
-}
-
-export function getRefreshTokenState(): {
-  refreshToken: string | null;
-  tokenLengthCategory: RefreshTokenLengthCategory;
-} {
-  let token: unknown;
-  if (isMobileAppContext()) {
-    token = (window as MobileWindow).__AAHAA_SECURE_SESSION?.refreshToken;
-  } else {
-    try {
-      token = localStorage.getItem(REFRESH_TOKEN_KEY);
-    } catch {
-      token = null;
-    }
-  }
-
-  const tokenLengthCategory = getRefreshTokenLengthCategory(token);
-  return {
-    refreshToken:
-      tokenLengthCategory === "20+" && typeof token === "string"
-        ? token
-        : null,
-    tokenLengthCategory,
-  };
-}
-
 export function getRefreshToken(): string | null {
-  const state = getRefreshTokenState();
-  logMobileAuthDiagnostic(
-    "web_stored_refresh_token_length",
-    undefined,
-    state.tokenLengthCategory,
-  );
-  return state.refreshToken;
+  if (isMobileAppContext()) {
+    return (window as MobileWindow).__AAHAA_SECURE_SESSION?.refreshToken ?? null;
+  }
+  try {
+    return localStorage.getItem(REFRESH_TOKEN_KEY);
+  } catch {
+    return null;
+  }
 }
 
 export async function setAuthSession(session: AuthSession): Promise<void> {
-  const tokenLengthCategory = getRefreshTokenLengthCategory(
-    session?.refreshToken,
-  );
-  logMobileAuthDiagnostic(
-    "web_auth_session_refresh_token_length",
-    undefined,
-    tokenLengthCategory,
-  );
-  if (tokenLengthCategory !== "20+") {
-    throw new Error("The login session contains an invalid refresh token.");
-  }
-
   if (isMobileAppContext()) {
     const tokens = {
       accessToken: session.accessToken,
