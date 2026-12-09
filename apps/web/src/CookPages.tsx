@@ -4487,7 +4487,6 @@ function PaymentReturnPage({
 }
 
 /** Start the paper feed once paid; order summary waits until the bill is fully out. */
-const INVOICE_PRINT_DELAY_MS = 0;
 const INVOICE_PRINT_MS = 8200;
 const INVOICE_HOLD_AFTER_PRINT_MS = 500;
 
@@ -4630,25 +4629,27 @@ function PreparingInvoicePage({
   useEffect(() => {
     if (!orderId || !canCompleteInvoiceGeneration(phase) || printStartedRef.current) return;
 
-    printStartedRef.current = true;
     const reduceMotion =
       typeof window !== "undefined" &&
       window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
-    setPrinting(false);
-    setPrintDone(false);
-    setFeedHeightPx(0);
-    if (feedRef.current) feedRef.current.style.height = "0px";
-
-    const startDelay = reduceMotion ? 0 : INVOICE_PRINT_DELAY_MS;
     const duration = reduceMotion ? 400 : INVOICE_PRINT_MS;
     const hold = reduceMotion ? 0 : INVOICE_HOLD_AFTER_PRINT_MS;
 
+    let firstFrame = 0;
+    let secondFrame = 0;
     let feedAnimation: Animation | null = null;
     let doneTimer = 0;
     let navTimer = 0;
 
-    const startTimer = window.setTimeout(() => {
+    const startPrint = () => {
+      if (printStartedRef.current) return;
+      printStartedRef.current = true;
+
+      setPrinting(false);
+      setPrintDone(false);
+      setFeedHeightPx(0);
+
       const paper = paperRef.current;
       const feed = feedRef.current;
       const nextHeight = paper ? Math.ceil(paper.scrollHeight + 8) : 420;
@@ -4678,10 +4679,15 @@ function PreparingInvoicePage({
         if (feed) feed.style.height = `${nextHeight}px`;
         doneTimer = window.setTimeout(finishPrint, duration);
       }
-    }, startDelay);
+    };
+
+    firstFrame = window.requestAnimationFrame(() => {
+      secondFrame = window.requestAnimationFrame(startPrint);
+    });
 
     return () => {
-      window.clearTimeout(startTimer);
+      window.cancelAnimationFrame(firstFrame);
+      window.cancelAnimationFrame(secondFrame);
       window.clearTimeout(doneTimer);
       window.clearTimeout(navTimer);
       feedAnimation?.cancel();
