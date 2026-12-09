@@ -20,6 +20,22 @@ type MobileWindow = Window & {
   __AAHAA_CLEAR_SECURE_SESSION?: () => Promise<void>;
 };
 
+export type MobileAuthDiagnosticEvent =
+  | "web_startup_started"
+  | "web_startup_session_missing"
+  | "web_startup_profile_started"
+  | "web_startup_profile_succeeded"
+  | "web_startup_profile_failed"
+  | "web_startup_completed"
+  | "web_session_expired"
+  | "web_refresh_started"
+  | "web_refresh_skipped_missing_token"
+  | "web_refresh_http_response"
+  | "web_refresh_succeeded"
+  | "web_refresh_rejected"
+  | "web_refresh_failed"
+  | "web_refresh_storage_failed";
+
 function isMobileAppContext(): boolean {
   if (typeof window === "undefined") return false;
   const mobileWindow = window as MobileWindow;
@@ -29,6 +45,42 @@ function isMobileAppContext(): boolean {
         new URLSearchParams(window.location.search).get("aahaa_mobile") ===
           "1"),
   );
+}
+
+export function logMobileAuthDiagnostic(
+  event: MobileAuthDiagnosticEvent,
+  status?: number,
+): void {
+  if (!isMobileAppContext()) return;
+
+  const mobileWindow = window as MobileWindow;
+  const nonce = mobileWindow.__AAHAA_SECURE_STORAGE_NONCE;
+  if (!nonce || !mobileWindow.AahaaSecureStorage) return;
+
+  const message: {
+    nonce: string;
+    action: "diagnostic";
+    event: MobileAuthDiagnosticEvent;
+    status?: number;
+  } = {
+    nonce,
+    action: "diagnostic",
+    event,
+  };
+  if (
+    status !== undefined &&
+    Number.isInteger(status) &&
+    status >= 0 &&
+    status <= 599
+  ) {
+    message.status = status;
+  }
+
+  try {
+    mobileWindow.AahaaSecureStorage.postMessage(JSON.stringify(message));
+  } catch {
+    console.warn("Could not send a mobile authentication diagnostic.");
+  }
 }
 
 export type AuthProfile = {

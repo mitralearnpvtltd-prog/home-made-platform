@@ -17,13 +17,14 @@ import { DeliveryOrdersPage } from "./DeliveryOrdersPage";
 import { DeliveryTrackingPage } from "./DeliveryTrackingPage";
 import { BecomeCookPage, BecomeDeliveryPartnerPage } from "./PartnerApplyPages";
 import { PlaceholderPage } from "./PlaceholderPage";
-import { getMyProfile } from "./lib/api";
+import { ApiError, getMyProfile } from "./lib/api";
 import {
   AUTH_SESSION_EXPIRED_EVENT,
   clearAuthSession,
   getAccessToken,
   getRefreshToken,
   hasAuthSession,
+  logMobileAuthDiagnostic,
   MOBILE_APP_START_EVENT,
   MOBILE_SESSION_RESTORED_EVENT,
 } from "./lib/authSession";
@@ -57,18 +58,26 @@ export function App() {
     const restoreMobileSession = () => {
       if (startupStarted) return;
       startupStarted = true;
+      logMobileAuthDiagnostic("web_startup_started");
 
       void (async () => {
         try {
           if (!getAccessToken() || !getRefreshToken()) {
+            logMobileAuthDiagnostic("web_startup_session_missing");
             clearAuthSession();
             navigate(PATHS.login, { replace: true });
             return;
           }
 
           try {
+            logMobileAuthDiagnostic("web_startup_profile_started");
             await getMyProfile();
-          } catch (error) {
+            logMobileAuthDiagnostic("web_startup_profile_succeeded");
+          } catch (error: unknown) {
+            logMobileAuthDiagnostic(
+              "web_startup_profile_failed",
+              error instanceof ApiError ? error.status : undefined,
+            );
             if (!hasAuthSession()) {
               clearAuthSession();
               navigate(PATHS.login, { replace: true });
@@ -76,7 +85,6 @@ export function App() {
             }
             console.error(
               "Could not verify the saved Aahaa session during mobile startup.",
-              error,
             );
           }
 
@@ -84,12 +92,14 @@ export function App() {
             navigate(PATHS.cooks, { replace: true });
           }
         } finally {
+          logMobileAuthDiagnostic("web_startup_completed");
           markStartupComplete();
         }
       })();
     };
 
     const onExpiredSession = () => {
+      logMobileAuthDiagnostic("web_session_expired");
       navigate(PATHS.login, { replace: true });
       markStartupComplete();
     };

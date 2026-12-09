@@ -3,6 +3,7 @@ import {
   getAccessToken,
   getRefreshToken,
   hasAuthSession,
+  logMobileAuthDiagnostic,
   MOBILE_SESSION_RESTORED_EVENT,
   persistAuth,
   setAuthSession,
@@ -106,6 +107,45 @@ describe("customer token session storage", () => {
     mobileWindow.dispatchEvent(new Event(MOBILE_SESSION_RESTORED_EVENT));
     await waiting;
     expect(restored).toBe(true);
+  });
+
+  it("sends only allow-listed mobile diagnostic event data to the native bridge", () => {
+    const postMessage = jest.fn();
+    Object.defineProperty(globalThis, "window", {
+      configurable: true,
+      value: {
+        location: { search: "?aahaa_mobile=1" },
+        __AAHAA_MOBILE_SECURE_STORAGE_ENABLED: true,
+        __AAHAA_SECURE_STORAGE_NONCE: "diagnostic-nonce",
+        AahaaSecureStorage: { postMessage },
+      },
+    });
+
+    logMobileAuthDiagnostic("web_refresh_http_response", 401);
+
+    expect(postMessage).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(postMessage.mock.calls[0][0])).toEqual({
+      nonce: "diagnostic-nonce",
+      action: "diagnostic",
+      event: "web_refresh_http_response",
+      status: 401,
+    });
+  });
+
+  it("does not send diagnostic events outside the mobile app context", () => {
+    const postMessage = jest.fn();
+    Object.defineProperty(globalThis, "window", {
+      configurable: true,
+      value: {
+        location: { search: "" },
+        __AAHAA_SECURE_STORAGE_NONCE: "diagnostic-nonce",
+        AahaaSecureStorage: { postMessage },
+      },
+    });
+
+    logMobileAuthDiagnostic("web_refresh_http_response", 401);
+
+    expect(postMessage).not.toHaveBeenCalled();
   });
 
   it("awaits the native secure bridge instead of using localStorage in Android", async () => {

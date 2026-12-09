@@ -2,6 +2,7 @@ import {
   clearAuthSession,
   getAccessToken,
   getRefreshToken,
+  logMobileAuthDiagnostic,
   notifyAuthSessionExpired,
   setAuthSession,
   type AuthSession,
@@ -186,25 +187,48 @@ function refreshAuthSession(): Promise<string | null> {
 
   const refreshToken = getRefreshToken();
   if (!refreshToken) {
+    logMobileAuthDiagnostic("web_refresh_skipped_missing_token");
     clearAuthSession();
     notifyAuthSessionExpired();
     return Promise.resolve(null);
   }
 
+  logMobileAuthDiagnostic("web_refresh_started");
+  let storageWriteFailed = false;
   refreshInFlight = apiRequest<AuthSession>("/auth/refresh", {
     method: "POST",
     body: { refreshToken },
+    onResponse: (response) => {
+      logMobileAuthDiagnostic("web_refresh_http_response", response.status);
+    },
   })
     .then(async (session) => {
-      if (getRefreshToken() !== refreshToken) return null;
-      await setAuthSession(session);
+      if (getRefreshToken() !== refreshToken) {
+        logMobileAuthDiagnostic("web_refresh_failed");
+        return null;
+      }
+      try {
+        await setAuthSession(session);
+      } catch (error) {
+        storageWriteFailed = true;
+        logMobileAuthDiagnostic("web_refresh_storage_failed");
+        throw error;
+      }
+      logMobileAuthDiagnostic("web_refresh_succeeded");
       return session.accessToken;
     })
     .catch((error: unknown) => {
       if (error instanceof ApiError && (error.status === 400 || error.status === 401)) {
+        logMobileAuthDiagnostic("web_refresh_rejected", error.status);
         clearAuthSession();
         notifyAuthSessionExpired();
         return null;
+      }
+      if (!storageWriteFailed) {
+        logMobileAuthDiagnostic(
+          "web_refresh_failed",
+          error instanceof ApiError ? error.status : undefined,
+        );
       }
       throw error;
     })

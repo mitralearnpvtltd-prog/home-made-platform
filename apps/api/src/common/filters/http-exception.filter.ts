@@ -69,16 +69,27 @@ export class HttpExceptionFilter implements ExceptionFilter {
         exception instanceof Error ? exception.message : 'An unexpected error occurred';
     }
 
-    const refreshValidation = this.getRefreshValidationDetails(
-      request,
-      status,
-      errorName,
-      message,
-    );
-    if (refreshValidation) {
-      this.logger.warn(
-        `Request validation failed path=${request.path} status=${status} validation=${refreshValidation.join(',')}`,
+    if (this.isRefreshRequest(request) && this.isRefreshFailureStatus(status)) {
+      const requestId = this.getSafeVercelRequestId(
+        request.headers['x-vercel-id'],
       );
+      const refreshValidation = this.getRefreshValidationDetails(
+        request,
+        status,
+        errorName,
+        message,
+      );
+      if (status === HttpStatus.BAD_REQUEST && refreshValidation) {
+        this.logger.warn(
+          `Request validation failed request_id=${requestId} path=${request.path} status=${status} outcome=validation_rejected validation=${refreshValidation.join(',')}`,
+        );
+      } else {
+        const outcome =
+          status === HttpStatus.UNAUTHORIZED ? 'auth_rejected' : 'bad_request';
+        this.logger.warn(
+          `Refresh request failed request_id=${requestId} path=${request.path} status=${status} outcome=${outcome}`,
+        );
+      }
     }
 
     if (!(exception instanceof HttpException) || status >= 500) {
@@ -137,6 +148,33 @@ export class HttpExceptionFilter implements ExceptionFilter {
     }
 
     return details.length > 0 ? [...new Set(details)] : null;
+  }
+
+  private isRefreshRequest(request: Request): boolean {
+    return (
+      request.method === 'POST' &&
+      /(?:^|\/)auth\/refresh\/?$/.test(request.path)
+    );
+  }
+
+  private isRefreshFailureStatus(status: number): boolean {
+    return (
+      status === HttpStatus.BAD_REQUEST ||
+      status === HttpStatus.UNAUTHORIZED
+    );
+  }
+
+  private getSafeVercelRequestId(
+    requestId: string | string[] | undefined,
+  ): string {
+    if (
+      typeof requestId !== 'string' ||
+      requestId.length > 128 ||
+      !/^[A-Za-z0-9._:-]+$/.test(requestId)
+    ) {
+      return 'unavailable';
+    }
+    return requestId;
   }
 
   private isMulterFileSizeLimit(exception: unknown): boolean {
