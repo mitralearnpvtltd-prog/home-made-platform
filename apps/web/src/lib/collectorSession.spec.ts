@@ -1,8 +1,10 @@
 import {
   clearCollectorSelection,
   EMPTY_COLLECTOR_SELECTION,
+  getPickupVehicleDetailsError,
   MISSING_COLLECTOR_HOME_MESSAGE,
   readCollectorSelection,
+  requiresPickupVehicleDetails,
   writeCollectorSelection,
 } from "./collectorSession";
 
@@ -77,6 +79,23 @@ describe("collectorSession", () => {
     expect(stored.seatNumber).toBe("12A");
     expect(stored.pickupName).toBe("Ravi Kumar");
     expect(stored.pickupPhone).toBe("9876543210");
+  });
+
+  it.each([
+    ["myself", false],
+    ["someone-else", true],
+    [null, false],
+  ] as const)("requires bus and seat details only for %s", (orderingFor, expected) => {
+    expect(requiresPickupVehicleDetails(orderingFor)).toBe(expected);
+  });
+
+  it.each([
+    ["myself", "", "", null],
+    ["someone-else", "", "12A", "Please enter your bus number."],
+    ["someone-else", "KA-01-AB-1234", "", "Please enter your seat number."],
+    ["someone-else", "KA-01-AB-1234", "12A", null],
+  ] as const)("validates vehicle details for %s", (orderingFor, busNumber, seatNumber, expected) => {
+    expect(getPickupVehicleDetailsError(orderingFor, busNumber, seatNumber)).toBe(expected);
   });
 
   it("ignores invalid orderingFor values instead of throwing", () => {

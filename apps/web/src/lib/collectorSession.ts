@@ -1,5 +1,20 @@
 export type CollectorOrderingFor = "myself" | "someone-else";
 
+export function requiresPickupVehicleDetails(orderingFor: CollectorOrderingFor | null): boolean {
+  return orderingFor === "someone-else";
+}
+
+export function getPickupVehicleDetailsError(
+  orderingFor: CollectorOrderingFor | null,
+  busNumber: string,
+  seatNumber: string,
+): string | null {
+  if (!requiresPickupVehicleDetails(orderingFor)) return null;
+  if (!busNumber.trim()) return "Please enter your bus number.";
+  if (!seatNumber.trim()) return "Please enter your seat number.";
+  return null;
+}
+
 export type CollectorSelection = {
   orderingFor: CollectorOrderingFor | null;
   pickupName: string;
