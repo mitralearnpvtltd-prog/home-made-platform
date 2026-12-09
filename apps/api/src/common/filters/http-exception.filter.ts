@@ -69,6 +69,18 @@ export class HttpExceptionFilter implements ExceptionFilter {
         exception instanceof Error ? exception.message : 'An unexpected error occurred';
     }
 
+    const refreshValidation = this.getRefreshValidationDetails(
+      request,
+      status,
+      errorName,
+      message,
+    );
+    if (refreshValidation) {
+      this.logger.warn(
+        `Request validation failed path=${request.path} status=${status} validation=${refreshValidation.join(',')}`,
+      );
+    }
+
     if (!(exception instanceof HttpException) || status >= 500) {
       this.logger.error(
         `Unhandled error on ${request.method} ${request.url}`,
@@ -85,6 +97,46 @@ export class HttpExceptionFilter implements ExceptionFilter {
     };
 
     response.status(status).json(body);
+  }
+
+  private getRefreshValidationDetails(
+    request: Request,
+    status: number,
+    errorName: string,
+    message: string | string[],
+  ): string[] | null {
+    if (
+      request.method !== 'POST' ||
+      !/(?:^|\/)auth\/refresh\/?$/.test(request.path) ||
+      status !== HttpStatus.BAD_REQUEST ||
+      errorName !== 'BadRequest' ||
+      !Array.isArray(message)
+    ) {
+      return null;
+    }
+
+    const details: string[] = [];
+    for (const entry of message) {
+      if (entry === 'refreshToken must be a string') {
+        details.push('refreshToken:isString');
+      } else if (
+        entry ===
+        'refreshToken must be longer than or equal to 20 characters'
+      ) {
+        details.push('refreshToken:minLength');
+      } else if (
+        entry ===
+        'refreshToken must be shorter than or equal to 4096 characters'
+      ) {
+        details.push('refreshToken:maxLength');
+      } else if (/^property .+ should not exist$/.test(entry)) {
+        details.push('unknown:whitelist');
+      } else {
+        return null;
+      }
+    }
+
+    return details.length > 0 ? [...new Set(details)] : null;
   }
 
   private isMulterFileSizeLimit(exception: unknown): boolean {
