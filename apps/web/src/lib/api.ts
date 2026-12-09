@@ -2,6 +2,7 @@ import {
   clearAuthSession,
   getAccessToken,
   getRefreshToken,
+  getRefreshTokenState,
   logMobileAuthDiagnostic,
   notifyAuthSessionExpired,
   setAuthSession,
@@ -185,9 +186,18 @@ export async function apiRequest<T>(
 function refreshAuthSession(): Promise<string | null> {
   if (refreshInFlight) return refreshInFlight;
 
-  const refreshToken = getRefreshToken();
-  if (!refreshToken) {
-    logMobileAuthDiagnostic("web_refresh_skipped_missing_token");
+  const { refreshToken, tokenLengthCategory } = getRefreshTokenState();
+  logMobileAuthDiagnostic(
+    "web_refresh_request_token_length",
+    undefined,
+    tokenLengthCategory,
+  );
+  if (!refreshToken || tokenLengthCategory !== "20+") {
+    logMobileAuthDiagnostic(
+      tokenLengthCategory === "1-19"
+        ? "web_refresh_skipped_invalid_token"
+        : "web_refresh_skipped_missing_token",
+    );
     clearAuthSession();
     notifyAuthSessionExpired();
     return Promise.resolve(null);
