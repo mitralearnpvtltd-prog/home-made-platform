@@ -17,7 +17,7 @@ export function mapVerifiedPaymentStatus(input: {
   verified?: boolean;
   alreadyPaid?: boolean;
 }): PaymentReturnPhase {
-  if (input.verified || input.alreadyPaid || input.paymentStatus === "paid") {
+  if (input.alreadyPaid || input.paymentStatus === "paid") {
     return "paid";
   }
   if (input.paymentStatus === "failed") return "failed";

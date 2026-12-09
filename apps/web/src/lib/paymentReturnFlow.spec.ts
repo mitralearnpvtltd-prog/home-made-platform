@@ -18,6 +18,9 @@ describe("paymentReturnFlow", () => {
       mapVerifiedPaymentStatus({ paymentStatus: "paid", verified: true }),
     ).toBe("paid");
     expect(mapVerifiedPaymentStatus({ alreadyPaid: true })).toBe("paid");
+    expect(
+      mapVerifiedPaymentStatus({ paymentStatus: "pending", verified: true }),
+    ).toBe("pending");
     expect(mapVerifiedPaymentStatus({ paymentStatus: "failed" })).toBe("failed");
     expect(mapVerifiedPaymentStatus({ paymentStatus: "pending" })).toBe("pending");
     expect(canCompleteInvoiceGeneration("pending")).toBe(false);

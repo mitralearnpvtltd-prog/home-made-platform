@@ -11,6 +11,7 @@ import {
   parseKitchenPath,
   PATHS,
   rewriteLegacyKitchenPath,
+  shouldNavigateToCustomerHomeAfterMobileRestore,
 } from "./navigation";
 import { DeliveryOrdersPage } from "./DeliveryOrdersPage";
 import { DeliveryTrackingPage } from "./DeliveryTrackingPage";
@@ -24,6 +25,7 @@ import {
   getRefreshToken,
   hasAuthSession,
   MOBILE_APP_START_EVENT,
+  MOBILE_SESSION_RESTORED_EVENT,
 } from "./lib/authSession";
 
 export function App() {
@@ -49,6 +51,7 @@ export function App() {
 
     const markStartupComplete = () => {
       mobileWindow.__AAHAA_MOBILE_STARTUP_COMPLETE = true;
+      window.dispatchEvent(new Event(MOBILE_SESSION_RESTORED_EVENT));
     };
 
     const restoreMobileSession = () => {
@@ -77,7 +80,9 @@ export function App() {
             );
           }
 
-          navigate(PATHS.cooks, { replace: true });
+          if (shouldNavigateToCustomerHomeAfterMobileRestore(currentPath())) {
+            navigate(PATHS.cooks, { replace: true });
+          }
         } finally {
           markStartupComplete();
         }

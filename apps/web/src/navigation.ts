@@ -237,6 +237,10 @@ export function parseKitchenPath(path: string): ParsedKitchenPath | null {
   return { kitchenId, page };
 }
 
+export function shouldNavigateToCustomerHomeAfterMobileRestore(path: string): boolean {
+  return parseKitchenPath(path)?.page !== "payment-return";
+}
+
 /** Old Lakshmi-only routes → kitchen-scoped equivalents for Swathi. */
 export function rewriteLegacyKitchenPath(path: string): string | null {
   if (path === "/cooks/lakshmi") return kitchenPaths(SWATHI_KITCHEN_ID).menu;

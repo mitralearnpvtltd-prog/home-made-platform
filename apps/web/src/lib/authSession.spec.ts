@@ -3,8 +3,10 @@ import {
   getAccessToken,
   getRefreshToken,
   hasAuthSession,
+  MOBILE_SESSION_RESTORED_EVENT,
   persistAuth,
   setAuthSession,
+  waitForMobileSessionRestoration,
 } from "./authSession";
 
 jest.mock("./guestCart", () => ({
@@ -80,6 +82,30 @@ describe("customer token session storage", () => {
     expect(hasAuthSession()).toBe(false);
     expect(values.has("aahaa.auth.accessToken")).toBe(false);
     expect(values.has("aahaa.auth.refreshToken")).toBe(false);
+  });
+
+  it("waits for Android's secure session restoration signal", async () => {
+    const mobileWindow = new EventTarget() as unknown as Window & {
+      AahaaSecureStorage?: { postMessage: (message: string) => void };
+      __AAHAA_MOBILE_STARTUP_COMPLETE?: boolean;
+    };
+    mobileWindow.AahaaSecureStorage = { postMessage: jest.fn() };
+    mobileWindow.__AAHAA_MOBILE_STARTUP_COMPLETE = false;
+    Object.defineProperty(globalThis, "window", {
+      configurable: true,
+      value: mobileWindow,
+    });
+
+    let restored = false;
+    const waiting = waitForMobileSessionRestoration(1000).then((result) => {
+      restored = result;
+    });
+    await Promise.resolve();
+    expect(restored).toBe(false);
+
+    mobileWindow.dispatchEvent(new Event(MOBILE_SESSION_RESTORED_EVENT));
+    await waiting;
+    expect(restored).toBe(true);
   });
 
   it("awaits the native secure bridge instead of using localStorage in Android", async () => {

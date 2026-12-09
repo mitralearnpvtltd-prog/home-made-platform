@@ -4,6 +4,7 @@ const PROFILE_CACHE_KEY = "aahaa.auth.profileCache";
 const RETURN_PATH_KEY = "aahaa.auth.returnPath";
 
 export const MOBILE_APP_START_EVENT = "aahaa:mobile-startup";
+export const MOBILE_SESSION_RESTORED_EVENT = "aahaa:mobile-session-restored";
 export const AUTH_SESSION_EXPIRED_EVENT = "aahaa:auth-session-expired";
 
 type StoredSessionTokens = Pick<AuthSession, "accessToken" | "refreshToken">;
@@ -11,6 +12,7 @@ type MobileWindow = Window & {
   __AAHAA_MOBILE_SECURE_STORAGE_ENABLED?: boolean;
   __AAHAA_SECURE_STORAGE_NONCE?: string;
   __AAHAA_SECURE_SESSION?: StoredSessionTokens | null;
+  __AAHAA_MOBILE_STARTUP_COMPLETE?: boolean;
   AahaaSecureStorage?: { postMessage: (message: string) => void };
   __AAHAA_PERSIST_SECURE_SESSION?: (
     tokens: StoredSessionTokens,
@@ -99,6 +101,37 @@ export async function setAuthSession(session: AuthSession): Promise<void> {
 
 export function hasAuthSession(): boolean {
   return Boolean(getAccessToken());
+}
+
+export function waitForMobileSessionRestoration(
+  timeoutMs = 15_000,
+): Promise<boolean> {
+  if (typeof window === "undefined") return Promise.resolve(true);
+
+  const mobileWindow = window as MobileWindow;
+  if (!mobileWindow.AahaaSecureStorage) return Promise.resolve(true);
+  if (mobileWindow.__AAHAA_MOBILE_STARTUP_COMPLETE) {
+    return Promise.resolve(true);
+  }
+
+  return new Promise((resolve) => {
+    let timeout: ReturnType<typeof setTimeout> | null = null;
+    let settled = false;
+    const finish = (restored: boolean) => {
+      if (settled) return;
+      settled = true;
+      window.removeEventListener(MOBILE_SESSION_RESTORED_EVENT, onRestored);
+      if (timeout !== null) clearTimeout(timeout);
+      resolve(restored);
+    };
+    const onRestored = () => finish(true);
+
+    window.addEventListener(MOBILE_SESSION_RESTORED_EVENT, onRestored, {
+      once: true,
+    });
+    timeout = setTimeout(() => finish(false), timeoutMs);
+    if (mobileWindow.__AAHAA_MOBILE_STARTUP_COMPLETE) finish(true);
+  });
 }
 
 export function clearAuthSession(): void {

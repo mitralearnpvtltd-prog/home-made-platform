@@ -1,4 +1,8 @@
-import { kitchenPaths, parseKitchenPath } from "./navigation";
+import {
+  kitchenPaths,
+  parseKitchenPath,
+  shouldNavigateToCustomerHomeAfterMobileRestore,
+} from "./navigation";
 
 const GROCERY_KITCHEN_ID = "b0eebc99-9c0b-4ef8-bb6d-6bb9bd380b11";
 const ORDER_ID = "11111111-1111-1111-1111-111111111111";
@@ -38,5 +42,15 @@ describe("payment-return kitchen route", () => {
       kitchenId: GROCERY_KITCHEN_ID,
       page: "payment-return",
     });
+  });
+
+  it("preserves the payment-return route while Android restores secure auth", () => {
+    const routes = kitchenPaths(GROCERY_KITCHEN_ID);
+    expect(shouldNavigateToCustomerHomeAfterMobileRestore(routes.paymentReturn)).toBe(
+      false,
+    );
+    expect(shouldNavigateToCustomerHomeAfterMobileRestore(routes.menu)).toBe(
+      true,
+    );
   });
 });

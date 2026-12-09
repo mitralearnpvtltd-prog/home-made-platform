@@ -140,6 +140,7 @@ import {
   hasAuthSession,
   readCachedProfile,
   cacheProfile,
+  waitForMobileSessionRestoration,
 } from "./lib/authSession";
 import { cartToBagLines } from "./lib/cartMapping";
 import {
@@ -957,7 +958,7 @@ export function CookPages({ path }: { path: string }) {
 
   useEffect(() => {
     const needsOrder =
-      paymentReturnPage || paymentStatusPage || invoicePage || orderSummaryPage || trackOrderPage;
+      paymentStatusPage || invoicePage || orderSummaryPage || trackOrderPage;
     if (!needsOrder) return;
 
     const orderId =
@@ -966,8 +967,7 @@ export function CookPages({ path }: { path: string }) {
     // On post-payment screens, always refresh so we don't keep a stale "pending"
     // snapshot that blocks the bill-ready transition.
     const mustRefreshPayment =
-      (paymentReturnPage || paymentStatusPage) &&
-      activeOrder?.paymentStatus !== "paid";
+      paymentStatusPage && activeOrder?.paymentStatus !== "paid";
     if (activeOrder?.id === orderId && !mustRefreshPayment) return;
     if (!hasAuthSession()) return;
 
@@ -985,7 +985,6 @@ export function CookPages({ path }: { path: string }) {
     return () => controller.abort();
   }, [
     path,
-    paymentReturnPage,
     paymentStatusPage,
     invoicePage,
     orderSummaryPage,
@@ -1309,9 +1308,6 @@ export function CookPages({ path }: { path: string }) {
             <PaymentReturnPage
               order={activeOrder}
               onOrderUpdated={setActiveOrder}
-              onRetryPayment={() => void placeOrderFromCheckout()}
-              retrying={placingOrder}
-              retryError={placeOrderError}
             />
           ) : paymentStatusPage ? (
             window.matchMedia("(max-width: 767px)").matches ? (
@@ -4366,18 +4362,13 @@ function orderMealPhoto(dishCode: string, kitchenId: string, imageUrl?: string |
 function PaymentReturnPage({
   order,
   onOrderUpdated,
-  onRetryPayment,
-  retrying,
-  retryError,
 }: {
   order: Order | null;
   onOrderUpdated?: (order: Order) => void;
-  onRetryPayment: () => void;
-  retrying: boolean;
-  retryError: string;
 }) {
   const { routes } = useKitchenFlow();
   const orderId = order?.id ?? orderIdFromLocationSearch() ?? readActiveOrderId();
+  const [verificationAttempt, setVerificationAttempt] = useState(0);
   const [phase, setPhase] = useState<PaymentReturnPhase>(() =>
     order?.paymentStatus === "paid"
       ? "paid"
@@ -4391,36 +4382,60 @@ function PaymentReturnPage({
   const [verifiedOrder, setVerifiedOrder] = useState<Order | null>(order);
 
   useEffect(() => {
-    if (!orderId || !hasAuthSession()) {
-      setPhase("failed");
-      setMessage("Sign in again to verify this payment.");
+    let cancelled = false;
+    if (!orderId) {
+      setPhase("pending");
+      setMessage("We could not identify this order. The payment has not been marked failed.");
       return;
     }
 
     writeActiveOrderId(orderId);
-
-    // Never leave the customer on Cashfree or a blank return page: jump straight
-    // into the invoice-loading experience, then verify in the background.
     setPhase("loading");
     setMessage(paymentReturnLoadingCopy("loading"));
-    void verifyCashfreePayment(orderId).catch(() => undefined);
-    navigate(withOrderId(postPaymentPreparingRoute(routes), orderId), { replace: true });
+    void (async () => {
+      const restored = await waitForMobileSessionRestoration();
+      if (cancelled) return;
+      if (!restored) {
+        setPhase("pending");
+        setMessage(
+          "Secure sign-in is still being restored. Your payment has not been marked failed. Retry verification shortly.",
+        );
+        return;
+      }
+      if (!hasAuthSession()) {
+        setPhase("pending");
+        setMessage(
+          "Sign in again to verify this payment. Your payment has not been marked failed.",
+        );
+        return;
+      }
 
-    let cancelled = false;
-    void getOrder(orderId)
-      .then((refreshed) => {
+      try {
+        const refreshed = await getOrder(orderId);
         if (cancelled) return;
         setVerifiedOrder(refreshed);
         onOrderUpdated?.(refreshed);
-      })
-      .catch(() => undefined);
+        navigate(withOrderId(postPaymentPreparingRoute(routes), orderId), {
+          replace: true,
+        });
+      } catch (error) {
+        if (cancelled) return;
+        setPhase("pending");
+        setMessage(
+          error instanceof ApiError && error.status === 401
+            ? "We could not restore your sign-in yet. Your payment has not been marked failed. Retry verification."
+            : "We could not load your order to verify payment. Your payment has not been marked failed. Retry verification.",
+        );
+      }
+    })();
 
     return () => {
       cancelled = true;
     };
-  }, [orderId, routes, onOrderUpdated]);
+  }, [orderId, routes, onOrderUpdated, verificationAttempt]);
 
   // Fallback UI if navigation is blocked (should be rare). Keeps failed/pending recovery.
+  const displayOrder = verifiedOrder ?? order;
   return (
     <main className="ck-main ck-checkout-main">
       <CheckoutBreadcrumbs current="Payment result" backTo={routes.paymentMethod} backLabel="Back to payment" />
@@ -4429,7 +4444,9 @@ function PaymentReturnPage({
           <h1>
             {phase === "paid"
               ? "Payment successful"
-              : phase === "pending" || phase === "loading" || phase === "verifying"
+              : phase === "pending"
+                ? "Payment verification pending"
+                : phase === "loading" || phase === "verifying"
                 ? "Generating your invoice..."
                 : phase === "refunded"
                   ? "Payment refunded"
@@ -4439,21 +4456,21 @@ function PaymentReturnPage({
         </div>
       </div>
       <section className="ck-pickup-summary" style={{ maxWidth: 520 }}>
-        <h2><BagIcon /> <span>Order {verifiedOrder?.orderNumber ? `#${verifiedOrder.orderNumber}` : ""}</span></h2>
+        <h2><BagIcon /> <span>Order {displayOrder?.orderNumber ? `#${displayOrder.orderNumber}` : ""}</span></h2>
         <p className="ck-bill-after">
-          Amount: {formatCheckoutMoney(verifiedOrder?.total ?? order?.total ?? 0)} · Status:{" "}
-          <strong>{paymentStatusLabel(verifiedOrder?.paymentStatus ?? order?.paymentStatus ?? phase)}</strong>
+          {displayOrder
+            ? <>Amount: {formatCheckoutMoney(displayOrder.total)} · Status:{" "}
+                <strong>{paymentStatusLabel(displayOrder.paymentStatus)}</strong></>
+            : <>Amount: Checking… · Status: <strong>Verification pending</strong></>}
         </p>
-        {retryError ? <p className="ck-place-order-error" role="alert">{retryError}</p> : null}
         <div style={{ display: "flex", flexDirection: "column", gap: 10, marginTop: 14 }}>
-          {(phase === "failed" || phase === "pending" || phase === "cancelled") && orderId ? (
+          {phase === "pending" && orderId ? (
             <button
               className="ck-checkout-primary-button"
               type="button"
-              disabled={retrying}
-              onClick={onRetryPayment}
+              onClick={() => setVerificationAttempt((attempt) => attempt + 1)}
             >
-              {retrying ? "Starting checkout…" : "Retry payment"}
+              Retry verification
             </button>
           ) : null}
           <button
